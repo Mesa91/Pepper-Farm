@@ -651,7 +651,7 @@ class PepperFarmPanel extends HTMLElement {
 
   _batchModal() {
     const s = this._state, b = this._modal.batch;
-    const species = Object.entries(s.species).map(([k, v]) => `<option value="${k}" ${b.species === k ? "selected" : ""}>${esc(v.label)} – ${esc(v.examples)}</option>`).join("");
+    const species = Object.entries(s.species).map(([k, v]) => `<option value="${k}" ${b.species === k ? "selected" : ""}>${esc(v.label)}</option>`).join("");
     const stages = s.stages.map((k) => `<option value="${k}" ${b.stage === k ? "selected" : ""}>${esc(s.stage_labels[k])}</option>`).join("");
     return `<div class="overlay"><div class="modal">
       <h2>${b.id ? "Modifica piante" : "Nuove piante"}</h2>
@@ -832,7 +832,7 @@ class PepperFarmPanel extends HTMLElement {
 
   _soakModal() {
     const s = this._state, k = this._modal.soak, h = s.sowing.soak_hours;
-    const species = Object.entries(s.species).map(([key, v]) => `<option value="${key}" ${k.species === key ? "selected" : ""}>${esc(v.label)} – ${esc(v.examples)}</option>`).join("");
+    const species = Object.entries(s.species).map(([key, v]) => `<option value="${key}" ${k.species === key ? "selected" : ""}>${esc(v.label)}</option>`).join("");
     return `<div class="overlay"><div class="modal">
       <h2>${k.id ? "Modifica ammollo" : "Nuovo ammollo in camomilla"}</h2>
       <div class="muted">Infuso freddo, 2 bustine per tazza. Dopo ${h[0]} ore i semi sono pronti, meglio seminarli entro ${h[1]}.</div>
@@ -869,7 +869,7 @@ class PepperFarmPanel extends HTMLElement {
     const tray = sw.trays.find((t) => t.id === w.tray_id) || sw.trays[0];
     const soaks = [`<option value="">Senza ammollo</option>`].concat(sw.soaks.filter((k) => k.status === "soaking")
       .map((k) => `<option value="${k.id}" ${w.soak_id === k.id ? "selected" : ""}>${esc(k.name)} (${k.seeds} semi)</option>`)).join("");
-    const species = Object.entries(s.species).map(([key, v]) => `<option value="${key}" ${w.species === key ? "selected" : ""}>${esc(v.label)} – ${esc(v.examples)}</option>`).join("");
+    const species = Object.entries(s.species).map(([key, v]) => `<option value="${key}" ${w.species === key ? "selected" : ""}>${esc(v.label)}</option>`).join("");
     const trays = sw.trays.map((t) => `<option value="${t.id}" ${t.id === tray.id ? "selected" : ""}>${esc(t.name)}</option>`).join("");
     const picked = w.cells.map((k) => { const [r, c] = k.split(":").map(Number); return `${sw.row_letters[r] || "?"}${c + 1}`; });
     const soak = w.soak_id ? sw.soaks.find((k) => k.id === w.soak_id) : null;
