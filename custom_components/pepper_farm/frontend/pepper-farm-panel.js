@@ -132,6 +132,9 @@ nav button.on { color:#fff; background:rgba(40,110,210,.55); border-color:rgba(1
 .card h2 { margin:0 0 10px; font-size:1.02rem; font-weight:600; display:flex; align-items:center; gap:8px; }
 .card h3 { margin:14px 0 6px; font-size:.82rem; text-transform:uppercase; letter-spacing:1px; opacity:.6; font-weight:500; }
 .full { grid-column:1/-1; }
+.card.link { cursor:pointer; transition:border-color .15s; }
+.card.link:hover { border-color:rgba(120,190,255,.55); }
+.card.link h2 { margin:0 0 4px; }
 .kv { display:grid; grid-template-columns:repeat(auto-fit,minmax(84px,1fr)); gap:8px; margin:6px 0; }
 .kv div { background:rgba(8,20,44,.5); border-radius:12px; padding:8px 10px; }
 .kv b { display:block; font-size:1.3rem; font-weight:600; }
@@ -318,6 +321,7 @@ class PepperFarmPanel extends HTMLElement {
       case "batch-new": this._modal = { type: "batch", batch: { stage: "germination", species: "annuum", qty: 4, sown_on: new Date().toISOString().slice(0, 10) } }; this._render(); break;
       case "batch-edit": this._modal = { type: "batch", batch: { ...s.batches.find((b) => b.id === id) } }; this._render(); break;
       case "modal-close": this._modal = null; this._render(); break;
+      case "gh-settings": this._modal = { type: "settings", scope: "greenhouse" }; this._render(); break;
       case "batch-save": await this._saveBatch(); break;
       case "batch-delete":
         if (confirm("Eliminare questo gruppo di piante?")) { this._modal = null; await this._call("batch_delete", { batch_id: id }, "Piante eliminate"); }
@@ -506,7 +510,8 @@ class PepperFarmPanel extends HTMLElement {
       if (value === undefined) continue;
       (settings[sec] ||= {})[key] = value;
     }
-    await this._call("settings_save", { settings }, "Impostazioni salvate");
+    const result = await this._call("settings_save", { settings }, "Impostazioni salvate");
+    if (result && this._modal && this._modal.type === "settings") { this._modal = null; this._render(); }
   }
 
   async _ask() {
@@ -668,8 +673,21 @@ class PepperFarmPanel extends HTMLElement {
   // ----------------------------------------------------------- semina: disegno
   _modalHtml() {
     const draw = { batch: () => this._batchModal(), soak: () => this._soakModal(), tray: () => this._trayModal(),
-      sow: () => this._sowModal(), cell: () => this._cellModal() }[this._modal.type];
+      sow: () => this._sowModal(), cell: () => this._cellModal(), settings: () => this._settingsModal() }[this._modal.type];
     return draw ? draw() : "";
+  }
+
+  // Impostazioni della serra in una finestra a parte: si apre da «Impostazioni serra».
+  _settingsModal() {
+    return `<div class="overlay"><div class="modal">
+      <h2>⚙️ Impostazioni serra</h2>
+      <div class="muted">I valori di partenza vanno bene: cambiali solo se ti serve.</div>
+      <h3>Luce, tappetini e sicurezze</h3>${this._fields(GH_FIELDS)}
+      <h3>Umidificatore</h3>${this._fields(HUMID_FIELDS)}
+      <h3>Riscaldatore dell'aria</h3>${this._fields(HEATER_FIELDS)}
+      <h3>Notifiche</h3>${this._fields(NOTE_FIELDS)}
+      <div class="row"><button class="btn" data-act="save-settings" data-scope="greenhouse">Salva</button><button class="btn ghost" data-act="modal-close">Chiudi</button></div>
+    </div></div>`;
   }
 
   _hue(name) { let h = 0; for (const ch of String(name || "").toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; }
@@ -926,8 +944,8 @@ class PepperFarmPanel extends HTMLElement {
           : `<div class="muted">Nessuna pianta in serra: lampada e tappetini restano spenti.</div>`}
       </div>
       <div class="card full"><h2>📋 Profili per stadio</h2><div style="overflow:auto"><table><tr><th>Stadio</th><th>Substrato</th><th>Aria</th><th>Umidità</th><th>VPD kPa</th><th>Luce</th></tr>${rows}</table></div></div>
-      <div class="card full"><h2>⚙️ Impostazioni serra</h2>${this._fields(GH_FIELDS)}<h3>Umidificatore</h3>${this._fields(HUMID_FIELDS)}<h3>Riscaldatore dell'aria</h3>${this._fields(HEATER_FIELDS)}<h3>Notifiche</h3>${this._fields(NOTE_FIELDS)}
-        <div class="row"><button class="btn" data-act="save-settings" data-scope="greenhouse">Salva</button></div></div>
+      <div class="card full link" data-act="gh-settings" role="button" tabindex="0"><h2>⚙️ Impostazioni serra <span class="muted" style="float:right">›</span></h2>
+        <div class="muted">Luce e tappetini, sicurezze, umidificatore, riscaldatore, notifiche</div></div>
     </div>`;
   }
 
