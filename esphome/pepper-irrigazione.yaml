@@ -1,0 +1,148 @@
+# Pepper Farm - centralina dell'irrigazione in giardino (ESP32)
+#
+# Cosa fa:
+#   - comanda l'elettrovalvola dell'impianto a goccia con un relè;
+#   - la valvola ha un TIMER DI SICUREZZA LOCALE: anche se Home Assistant si
+#     blocca o cade la rete, si richiude da sola dopo "max_run_min" minuti;
+#   - dopo un riavvio la valvola resta CHIUSA;
+#   - (facoltativo) misura l'umidità del terreno con una sonda capacitiva e la
+#     portata con un contalitri a impulsi: togli i "#" in fondo al file.
+#
+# Collegamenti (cambiali nelle "substitutions" se usi altri pin):
+#   GPIO26 -> relè della valvola
+#   GPIO34 -> uscita sonda capacitiva (facoltativa, solo ingresso analogico)
+#   GPIO25 -> contalitri a impulsi (facoltativo)
+#
+# (Opzionale: serve solo con un'elettrovalvola cablata. Con una valvola Zigbee a batteria,
+#  per esempio Sonoff SWV, questa centralina non serve. Pin per ESP32 classica; con una
+#  ESP32-S3 usa per esempio GPIO5 per il relè e GPIO1 per la sonda.)
+#
+# Mettila dove arrivano i 230 V (tettoia / futura cucina esterna): il WiFi del
+# giardino è debole, quindi controlla il segnale prima di fissarla.
+#
+# ATTENZIONE: verifica che relè e alimentatore siano giusti per la TUA valvola
+# (12 V CC, 24 V CA, o a impulsi con programmatore a batteria: queste ultime
+# NON si comandano con un semplice relè). Controlla il modello prima di cablare.
+
+substitutions:
+  name: pepper-irrigazione
+  friendly_name: Pepper Irrigazione
+  relay_inverted: "true"     # "true" se il modulo scatta con il pin a livello BASSO
+
+  # Timer di sicurezza locale: la valvola non resta mai aperta più di così
+  # (tienilo uguale o poco sopra la "Durata massima" impostata in Pepper Farm)
+  max_run_min: "45"
+
+  # Calibrazione sonda di umidità (letture in volt: sonda in aria = secco, in acqua = bagnato)
+  soil_dry_v: "2.8"
+  soil_wet_v: "1.2"
+
+  # Contalitri: impulsi per litro (dipende dal modello, vedi la scheda tecnica)
+  pulses_per_liter: "450"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Pepper Irrigazione Fallback"
+    password: !secret ap_password
+
+captive_portal:
+
+script:
+  # Timer duro locale: parte quando la valvola si apre, si ferma quando si chiude
+  - id: valve_timeout
+    mode: restart
+    then:
+      - delay: ${max_run_min}min
+      - logger.log:
+          level: WARN
+          format: "Timer di sicurezza: chiudo la valvola"
+      - switch.turn_off: valve
+
+switch:
+  - platform: gpio
+    id: valve
+    name: "Valvola"
+    icon: mdi:water-pump
+    pin:
+      number: GPIO26
+      inverted: ${relay_inverted}
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - script.execute: valve_timeout
+    on_turn_off:
+      - script.stop: valve_timeout
+
+sensor:
+  - platform: wifi_signal
+    name: "Segnale WiFi"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  # --- Sonda di umidità del terreno (facoltativa): togli i "#" ---
+  # - platform: adc
+  #   pin: GPIO34
+  #   id: soil_v
+  #   attenuation: 12db
+  #   update_interval: 60s
+  #   name: "Tensione sonda terreno"
+  #   entity_category: diagnostic
+  #   filters:
+  #     - median:
+  #         window_size: 5
+  #         send_every: 1
+  # - platform: template
+  #   name: "Umidità terreno"
+  #   device_class: moisture
+  #   unit_of_measurement: "%"
+  #   accuracy_decimals: 0
+  #   update_interval: 60s
+  #   lambda: |-
+  #     if (!id(soil_v).has_state()) return {};
+  #     float pct = (${soil_dry_v} - id(soil_v).state) / (${soil_dry_v} - ${soil_wet_v}) * 100.0;
+  #     return pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+
+  # --- Contalitri a impulsi (facoltativo): togli i "#" ---
+  # - platform: pulse_counter
+  #   pin:
+  #     number: GPIO25
+  #     mode: INPUT_PULLUP
+  #   name: "Portata"
+  #   unit_of_measurement: "L/min"
+  #   accuracy_decimals: 1
+  #   update_interval: 10s
+  #   filters:
+  #     - multiply: !lambda "return 1.0 / ${pulses_per_liter};"
+  #   total:
+  #     name: "Acqua totale"
+  #     unit_of_measurement: "L"
+  #     device_class: water
+  #     state_class: total_increasing
+  #     accuracy_decimals: 1
+  #     filters:
+  #       - multiply: !lambda "return 1.0 / ${pulses_per_liter};"
+
+button:
+  - platform: restart
+    name: "Riavvia"
+    entity_category: config

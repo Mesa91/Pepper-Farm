@@ -1,0 +1,292 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Indoor greenhouse",
+        "description": "Link the greenhouse entities. All optional: leave empty what you don't have.",
+        "data": {
+          "lamp": "Lamp (plug or light)",
+          "mats": "Heat mats (plug or switch)",
+          "air_temp": "Air temperature",
+          "air_humidity": "Air humidity",
+          "substrate_temp": "Substrate temperature",
+          "lamp_power": "Lamp power",
+          "mats_power": "Mats power",
+          "soil_indoor": "Substrate moisture",
+          "humidifier": "Humidifier (plug or switch)",
+          "heater": "Air heater (plug or switch)",
+          "heater_power": "Heater power use"
+        },
+        "data_description": {
+          "substrate_temp": "Recommended: a probe in the substrate makes the thermostat far more accurate.",
+          "lamp_power": "Used to warn you if the lamp is on but draws no power.",
+          "heater": "A ceramic fan heater with a mechanical thermostat knob works best: its own thermostat stays as a backstop.",
+          "heater_power": "Optional: warns if it is on but draws nothing, or off but still draws power (stuck relay)."
+        }
+      },
+      "garden": {
+        "title": "Garden and irrigation",
+        "description": "Irrigation valve and outdoor sensors. All optional.",
+        "data": {
+          "valve": "Irrigation valve",
+          "soil_outdoor": "Soil moisture sensors",
+          "rain_24h": "Rain in the last 24 h (mm)",
+          "outdoor_temp": "Outdoor temperature",
+          "weather": "Weather (for forecasts)"
+        }
+      },
+      "notify": {
+        "title": "Notifications",
+        "description": "Notify services that receive alerts and reminders. If none, Home Assistant notifications are used.",
+        "data": {
+          "notify": "Notify services"
+        }
+      },
+      "gemini": {
+        "title": "Gemini",
+        "description": "For the photo advisor and variety lookup. Use a free Google AI Studio key.",
+        "data": {
+          "gemini_api_key": "API key",
+          "gemini_model": "Model"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Pepper Farm is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "user": {
+        "title": "Indoor greenhouse",
+        "description": "Link the greenhouse entities. All optional: leave empty what you don't have.",
+        "data": {
+          "lamp": "Lamp (plug or light)",
+          "mats": "Heat mats (plug or switch)",
+          "air_temp": "Air temperature",
+          "air_humidity": "Air humidity",
+          "substrate_temp": "Substrate temperature",
+          "lamp_power": "Lamp power",
+          "mats_power": "Mats power",
+          "soil_indoor": "Substrate moisture",
+          "humidifier": "Humidifier (plug or switch)",
+          "heater": "Air heater (plug or switch)",
+          "heater_power": "Heater power use"
+        },
+        "data_description": {
+          "substrate_temp": "Recommended: a probe in the substrate makes the thermostat far more accurate.",
+          "lamp_power": "Used to warn you if the lamp is on but draws no power.",
+          "heater": "A ceramic fan heater with a mechanical thermostat knob works best: its own thermostat stays as a backstop.",
+          "heater_power": "Optional: warns if it is on but draws nothing, or off but still draws power (stuck relay)."
+        }
+      },
+      "garden": {
+        "title": "Garden and irrigation",
+        "description": "Irrigation valve and outdoor sensors. All optional.",
+        "data": {
+          "valve": "Irrigation valve",
+          "soil_outdoor": "Soil moisture sensors",
+          "rain_24h": "Rain in the last 24 h (mm)",
+          "outdoor_temp": "Outdoor temperature",
+          "weather": "Weather (for forecasts)"
+        }
+      },
+      "notify": {
+        "title": "Notifications",
+        "description": "Notify services that receive alerts and reminders. If none, Home Assistant notifications are used.",
+        "data": {
+          "notify": "Notify services"
+        }
+      },
+      "gemini": {
+        "title": "Gemini",
+        "description": "For the photo advisor and variety lookup. Use a free Google AI Studio key.",
+        "data": {
+          "gemini_api_key": "API key",
+          "gemini_model": "Model"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "vpd": {
+        "name": "VPD"
+      },
+      "tent_stage": {
+        "name": "Greenhouse stage"
+      },
+      "substrate_target": {
+        "name": "Substrate target temperature"
+      },
+      "light_hours": {
+        "name": "Light hours"
+      },
+      "next_irrigation": {
+        "name": "Next irrigation"
+      },
+      "last_irrigation": {
+        "name": "Last irrigation"
+      },
+      "plants": {
+        "name": "Plants"
+      },
+      "next_event": {
+        "name": "Next event"
+      },
+      "next_fertilization": {
+        "name": "Next feeding"
+      },
+      "fertilizer_due": {
+        "name": "Feedings due"
+      }
+    },
+    "binary_sensor": {
+      "alert": {
+        "name": "Alert"
+      },
+      "watering": {
+        "name": "Watering"
+      }
+    },
+    "switch": {
+      "greenhouse_auto": {
+        "name": "Greenhouse automation"
+      },
+      "irrigation_auto": {
+        "name": "Irrigation automation"
+      },
+      "irrigation_paused": {
+        "name": "Irrigation paused"
+      },
+      "humidifier_auto": {
+        "name": "Humidifier automation"
+      },
+      "heater_auto": {
+        "name": "Heater automation"
+      }
+    },
+    "button": {
+      "water_now": {
+        "name": "Water now"
+      },
+      "stop_water": {
+        "name": "Stop watering"
+      }
+    }
+  },
+  "selector": {
+    "stage": {
+      "options": {
+        "germination": "Germination",
+        "seedling": "Seedling",
+        "vegetative": "Vegetative",
+        "hardening": "Hardening off",
+        "outdoor": "Outdoors",
+        "fruiting": "Fruiting",
+        "done": "Finished"
+      }
+    },
+    "species": {
+      "options": {
+        "annuum": "Capsicum annuum",
+        "chinense": "Capsicum chinense",
+        "baccatum": "Capsicum baccatum",
+        "frutescens": "Capsicum frutescens",
+        "pubescens": "Capsicum pubescens"
+      }
+    }
+  },
+  "services": {
+    "water_now": {
+      "name": "Water now",
+      "description": "Opens the valve for a few minutes.",
+      "fields": {
+        "minutes": {
+          "name": "Minutes",
+          "description": "If empty, uses the default duration."
+        }
+      }
+    },
+    "stop_water": {
+      "name": "Stop watering",
+      "description": "Closes the valve immediately."
+    },
+    "set_stage": {
+      "name": "Set stage",
+      "description": "Moves a plant group to another stage.",
+      "fields": {
+        "batch": {
+          "name": "Plants",
+          "description": "Group name or id."
+        },
+        "stage": {
+          "name": "Stage",
+          "description": "New stage."
+        }
+      }
+    },
+    "add_batch": {
+      "name": "Add plants",
+      "description": "Registers a new plant group.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "Variety or group name."
+        },
+        "species": {
+          "name": "Species",
+          "description": ""
+        },
+        "quantity": {
+          "name": "Quantity",
+          "description": ""
+        },
+        "sown_on": {
+          "name": "Sowing date",
+          "description": ""
+        },
+        "stage": {
+          "name": "Stage",
+          "description": ""
+        },
+        "notes": {
+          "name": "Notes",
+          "description": ""
+        },
+        "pot_liters": {
+          "name": "Pot (liters)",
+          "description": "Size of the pot the group is in now."
+        },
+        "in_ground": {
+          "name": "In the ground",
+          "description": "The group is planted in the ground, not in a pot."
+        }
+      }
+    },
+    "ask_gemini": {
+      "name": "Ask Gemini",
+      "description": "Asks the advisor, with greenhouse and plant data.",
+      "fields": {
+        "question": {
+          "name": "Question",
+          "description": ""
+        }
+      }
+    },
+    "mark_fed": {
+      "name": "Mark fed",
+      "description": "Record that a group of plants was fertilized (today or on a date).",
+      "fields": {
+        "batch": {
+          "name": "Plants",
+          "description": "Group name or id."
+        },
+        "date": {
+          "name": "Date",
+          "description": "Defaults to today."
+        }
+      }
+    }
+  }
+}

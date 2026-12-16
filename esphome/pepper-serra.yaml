@@ -1,0 +1,496 @@
+# Pepper Farm - centralina della serra interna (ESP32-S3, per esempio Freenove da 8 MB)
+#
+# Cosa fa:
+#   - legge la temperatura del substrato (sonda DS18B20 nel vasetto) e, se vuoi,
+#     aria e umidità (SHT31, o SHT40/SHT45, o AHT20: vedi il blocco dei sensori);
+#   - comanda quattro relè: lampada, tappetini riscaldanti, (facoltativo) umidificatore e
+#     (facoltativo) riscaldatore dell'aria;
+#   - protegge la serra DA SOLA, anche se Home Assistant è spento o la rete cade:
+#       * i tappetini non si accendono (e si spengono) se il substrato supera il
+#         limite o se la sonda non risponde più;
+#       * la lampada non si accende (e si spegne) se l'aria supera il limite;
+#       * l'umidificatore si spegne se l'umidità supera il limite, se il sensore
+#         non risponde più o se funziona troppo a lungo di fila (serbatoio vuoto);
+#       * il riscaldatore dell'aria si spegne se l'aria supera il limite o se il sensore
+#         non risponde più;
+#       * se Home Assistant resta offline più del tempo di tolleranza, i
+#         tappetini e l'umidificatore si spengono, la lampada segue un orario locale e il
+#         riscaldatore tiene solo una temperatura minima di sicurezza (se il sensore vive).
+#   - dopo un riavvio tutto parte SPENTO: ci pensa Pepper Farm a riaccendere.
+#
+# Collegamenti (cambiali nelle "substitutions" se usi altri pin):
+#   GPIO4   -> DS18B20 (dato, con resistenza 4,7 kΩ verso 3,3 V)
+#   GPIO8   -> sensore aria SDA   GPIO9  -> sensore aria SCL   (VCC a 3,3 V, indirizzo I2C 0x44)
+#   GPIO5   -> relè lampada     GPIO6  -> relè tappetini
+#   GPIO7   -> relè umidificatore (solo se non hai già una presa smart in Home Assistant;
+#              in quel caso lascia stare questo relè e collega la presa a Pepper Farm)
+#   GPIO10  -> relè riscaldatore dell'aria (termoventilatore ceramico con spina e manopola
+#              meccanica: la manopola resta come paracadute, regolala più in alto dell'obiettivo)
+#   Alimenta i relè a 5 V (pin 5V della scheda) e i sensori a 3,3 V. Sulla ESP32-S3 evita i
+#   pin 26-37 (flash e memoria), 0, 3, 45, 46 (avvio) e 19, 20 (USB).
+#   Primo caricamento: usa la porta USB-C della seriale (non quella OTG). Dopo, via OTA.
+#   Con una ESP32 classica (DevKit) metti board: esp32dev e, per esempio, SDA GPIO21,
+#   SCL GPIO22, lampada GPIO26, tappetini GPIO27, umidificatore GPIO25, riscaldatore GPIO33.
+#
+# ATTENZIONE: lampada, tappetini e riscaldatore lavorano a 230 V. Usa relè con la portata giusta
+# (lampada ~130 W reali, tappetini pochi watt, riscaldatore 300-500 W: va bene un relè da 10 A),
+# scatola chiusa e, a monte, un magnetotermico differenziale. Il riscaldatore va tenuto lontano
+# dal telo e dalle piante. Nel dubbio fai fare il cablaggio a un elettricista.
+
+substitutions:
+  name: pepper-serra
+  friendly_name: Pepper Serra
+
+  # Pin (valori per ESP32-S3: vedi l'elenco in alto)
+  pin_ds18b20: GPIO4
+  pin_sda: GPIO8
+  pin_scl: GPIO9
+  pin_lamp: GPIO5
+  pin_mats: GPIO6
+  pin_humid: GPIO7
+  pin_heater: GPIO10
+
+  # Relè: metti "true" se il modulo scatta con il pin a livello BASSO (quasi tutti i moduli a 5 V)
+  relay_inverted: "true"
+
+  # Limiti di sicurezza locali (devono essere uguali o più larghi di quelli in Pepper Farm)
+  substrate_max_c: "30"      # sopra questo i tappetini si spengono (in Pepper Farm il limite è 28: da 28 °C i semi si rovinano)
+  air_max_c: "32"            # sopra questo la lampada si spegne
+  air_resume_c: "30"         # sotto questo la lampada può riaccendersi
+  probe_stale_s: "180"       # sonda substrato muta per più di tanto = tappetini spenti
+
+  # Umidificatore: limiti locali (devono essere uguali o più larghi di quelli in Pepper Farm)
+  humid_max_rh: "75"         # sopra questa umidità l'umidificatore si spegne
+  rh_stale_s: "180"          # sensore umidità muto per più di tanto = umidificatore spento
+  humid_max_run_min: "45"    # funzionamento continuo massimo (in Pepper Farm di solito 30)
+  humid_rest_min: "10"       # riposo obbligato dopo lo stop per funzionamento troppo lungo
+
+  # Riscaldatore dell'aria: limiti locali (devono essere uguali o più larghi di quelli in Pepper Farm)
+  heater_max_c: "30"         # sopra questa temperatura dell'aria il riscaldatore si spegne
+  air_stale_s: "180"         # sensore dell'aria muto per più di tanto = riscaldatore spento
+  fallback_heater_c: "16"    # senza Home Assistant tiene l'aria almeno a questa temperatura (0 = mai)
+
+  # Se Home Assistant resta offline più di così, scatta il programma locale
+  offline_grace_min: "20"
+  fallback_lamp_start: "6"   # ora di accensione della lampada nel programma locale
+  fallback_lamp_hours: "16"  # ore di luce nel programma locale (0 = lampada spenta se offline)
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 8MB
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_key
+  on_client_connected:
+    - lambda: |-
+        id(ha_online) = true;
+    - logger.log: "Home Assistant collegato"
+  on_client_disconnected:
+    - lambda: |-
+        id(ha_online) = false;
+        id(offline_since) = millis();
+    - logger.log: "Home Assistant scollegato"
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Pepper Serra Fallback"
+    password: !secret ap_password
+
+captive_portal:
+
+# L'orario locale serve solo per il programma di emergenza della lampada
+time:
+  - platform: sntp
+    id: local_time
+    timezone: Europe/Rome
+
+globals:
+  - id: ha_online
+    type: bool
+    initial_value: "false"
+  - id: offline_since
+    type: uint32_t
+    initial_value: "0"
+  - id: probe_last_ok
+    type: uint32_t
+    initial_value: "0"
+  - id: probe_ok
+    type: bool
+    initial_value: "false"
+  - id: fallback_active
+    type: bool
+    initial_value: "false"
+  - id: rh_last_ok
+    type: uint32_t
+    initial_value: "0"
+  - id: rh_ok
+    type: bool
+    initial_value: "false"
+  - id: humid_on_since
+    type: uint32_t
+    initial_value: "0"
+  - id: humid_rest_until
+    type: uint32_t
+    initial_value: "0"
+  - id: air_last_ok
+    type: uint32_t
+    initial_value: "0"
+  - id: air_ok
+    type: bool
+    initial_value: "false"
+
+one_wire:
+  - platform: gpio
+    pin: ${pin_ds18b20}
+
+i2c:
+  sda: ${pin_sda}
+  scl: ${pin_scl}
+
+sensor:
+  - platform: dallas_temp
+    id: substrate_t
+    name: "Temperatura substrato"
+    update_interval: 15s
+    filters:
+      - filter_out: 85.0     # valore di errore tipico del DS18B20
+      - sliding_window_moving_average:
+          window_size: 3
+          send_every: 1
+    on_value:
+      then:
+        - lambda: |-
+            id(probe_last_ok) = millis();
+            id(probe_ok) = true;
+        # taglio immediato dei tappetini oltre il limite
+        - if:
+            condition:
+              lambda: return x >= ${substrate_max_c};
+            then:
+              - switch.turn_off: mats_relay
+
+  # Sensore dell'aria: SHT31 (consigliato: regge meglio l'umidità alta della germinazione).
+  #   - con uno SHT40 o SHT45 sostituisci "sht3xd" con "sht4x" (stesso indirizzo 0x44);
+  #   - con un AHT20 metti "platform: aht10" e "variant: AHT20" (e togli "address").
+  - platform: sht3xd
+    address: 0x44
+    temperature:
+      id: air_t
+      name: "Temperatura aria"
+      on_value:
+        then:
+          - lambda: |-
+              if (!std::isnan(x)) {
+                id(air_last_ok) = millis();
+                id(air_ok) = true;
+              }
+          - if:
+              condition:
+                lambda: return x >= ${air_max_c};
+              then:
+                - switch.turn_off: lamp_relay
+          # taglio immediato del riscaldatore oltre il limite
+          - if:
+              condition:
+                lambda: return x >= ${heater_max_c};
+              then:
+                - switch.turn_off: heater_relay
+    humidity:
+      id: air_rh
+      name: "Umidità aria"
+      on_value:
+        then:
+          - lambda: |-
+              id(rh_last_ok) = millis();
+              id(rh_ok) = true;
+          # taglio immediato dell'umidificatore oltre il limite
+          - if:
+              condition:
+                lambda: return x >= ${humid_max_rh};
+              then:
+                - switch.turn_off: humid_relay
+    update_interval: 15s
+
+  - platform: wifi_signal
+    name: "Segnale WiFi"
+    update_interval: 120s
+    entity_category: diagnostic
+
+switch:
+  # --- relè veri e propri (non visibili in Home Assistant) ---
+  - platform: gpio
+    id: lamp_relay
+    pin:
+      number: ${pin_lamp}
+      inverted: ${relay_inverted}
+    restore_mode: ALWAYS_OFF
+    internal: true
+
+  - platform: gpio
+    id: mats_relay
+    pin:
+      number: ${pin_mats}
+      inverted: ${relay_inverted}
+    restore_mode: ALWAYS_OFF
+    internal: true
+
+  - platform: gpio
+    id: humid_relay
+    pin:
+      number: ${pin_humid}
+      inverted: ${relay_inverted}
+    restore_mode: ALWAYS_OFF
+    internal: true
+    on_turn_on:
+      - lambda: |-
+          id(humid_on_since) = millis();
+
+  - platform: gpio
+    id: heater_relay
+    pin:
+      number: ${pin_heater}
+      inverted: ${relay_inverted}
+    restore_mode: ALWAYS_OFF
+    internal: true
+
+  # --- interruttori che vede Home Assistant: rifiutano ordini pericolosi ---
+  - platform: template
+    id: lamp
+    name: "Lampada"
+    icon: mdi:led-strip-variant
+    lambda: |-
+      return id(lamp_relay).state;
+    turn_on_action:
+      - if:
+          condition:
+            lambda: |-
+              // l'aria è troppo calda (o non ancora tornata sotto la soglia di ripresa)?
+              if (!id(air_t).has_state()) return true;
+              float limit = id(lamp_relay).state ? ${air_max_c} : ${air_resume_c};
+              return id(air_t).state < limit;
+          then:
+            - switch.turn_on: lamp_relay
+          else:
+            - logger.log:
+                level: WARN
+                format: "Lampada NON accesa: aria troppo calda"
+    turn_off_action:
+      - switch.turn_off: lamp_relay
+
+  - platform: template
+    id: mats
+    name: "Tappetini"
+    icon: mdi:radiator
+    lambda: |-
+      return id(mats_relay).state;
+    turn_on_action:
+      - if:
+          condition:
+            lambda: |-
+              return id(probe_ok) && id(substrate_t).has_state() && id(substrate_t).state < ${substrate_max_c};
+          then:
+            - switch.turn_on: mats_relay
+          else:
+            - logger.log:
+                level: WARN
+                format: "Tappetini NON accesi: sonda ferma o substrato troppo caldo"
+    turn_off_action:
+      - switch.turn_off: mats_relay
+
+  - platform: template
+    id: humidifier
+    name: "Umidificatore"
+    icon: mdi:air-humidifier
+    lambda: |-
+      return id(humid_relay).state;
+    turn_on_action:
+      - if:
+          condition:
+            lambda: |-
+              if (!id(rh_ok) || !id(air_rh).has_state()) return false;   // sensore fermo
+              if (id(air_rh).state >= ${humid_max_rh}) return false;     // già troppo umido
+              if (id(fallback_active)) return false;                     // Home Assistant assente
+              if (id(humid_rest_until) != 0 && (int32_t) (id(humid_rest_until) - millis()) > 0) return false;  // in riposo
+              return true;
+          then:
+            - switch.turn_on: humid_relay
+          else:
+            - logger.log:
+                level: WARN
+                format: "Umidificatore NON acceso: sensore fermo, troppo umido, in riposo o Home Assistant assente"
+    turn_off_action:
+      - switch.turn_off: humid_relay
+
+  - platform: template
+    id: heater
+    name: "Riscaldatore aria"
+    icon: mdi:radiator
+    lambda: |-
+      return id(heater_relay).state;
+    turn_on_action:
+      - if:
+          condition:
+            lambda: |-
+              if (!id(air_ok) || !id(air_t).has_state()) return false;   // sensore dell'aria fermo
+              return id(air_t).state < ${heater_max_c};                  // già troppo caldo?
+          then:
+            - switch.turn_on: heater_relay
+          else:
+            - logger.log:
+                level: WARN
+                format: "Riscaldatore NON acceso: sensore dell'aria fermo o aria già troppo calda"
+    turn_off_action:
+      - switch.turn_off: heater_relay
+
+binary_sensor:
+  - platform: template
+    name: "Sonda substrato ok"
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: |-
+      return id(probe_ok);
+
+  - platform: template
+    name: "Programma di emergenza attivo"
+    entity_category: diagnostic
+    lambda: |-
+      return id(fallback_active);
+
+interval:
+  # Guardiano della sonda: se non risponde più, tappetini spenti
+  - interval: 10s
+    then:
+      - lambda: |-
+          if (id(probe_ok) && (millis() - id(probe_last_ok)) > (uint32_t) ${probe_stale_s} * 1000UL) {
+            id(probe_ok) = false;
+          }
+      - if:
+          condition:
+            lambda: return !id(probe_ok) && id(mats_relay).state;
+          then:
+            - logger.log:
+                level: ERROR
+                format: "Sonda substrato muta: spengo i tappetini"
+            - switch.turn_off: mats_relay
+
+  # Guardiano dell'umidificatore: sensore muto o funzionamento troppo lungo = spento
+  - interval: 10s
+    then:
+      - lambda: |-
+          if (id(rh_ok) && (millis() - id(rh_last_ok)) > (uint32_t) ${rh_stale_s} * 1000UL) {
+            id(rh_ok) = false;
+          }
+      - if:
+          condition:
+            lambda: return !id(rh_ok) && id(humid_relay).state;
+          then:
+            - logger.log:
+                level: ERROR
+                format: "Sensore umidità muto: spengo l'umidificatore"
+            - switch.turn_off: humid_relay
+      - if:
+          condition:
+            lambda: |-
+              return id(humid_relay).state &&
+                  (millis() - id(humid_on_since)) > (uint32_t) ${humid_max_run_min} * 60000UL;
+          then:
+            - logger.log:
+                level: ERROR
+                format: "Umidificatore acceso da troppo tempo: lo fermo e lo lascio riposare"
+            - lambda: |-
+                id(humid_rest_until) = millis() + (uint32_t) ${humid_rest_min} * 60000UL;
+            - switch.turn_off: humid_relay
+
+  # Guardiano del riscaldatore: sensore dell'aria muto = spento
+  - interval: 10s
+    then:
+      - lambda: |-
+          if (id(air_ok) && (millis() - id(air_last_ok)) > (uint32_t) ${air_stale_s} * 1000UL) {
+            id(air_ok) = false;
+          }
+      - if:
+          condition:
+            lambda: return !id(air_ok) && id(heater_relay).state;
+          then:
+            - logger.log:
+                level: ERROR
+                format: "Sensore dell'aria muto: spengo il riscaldatore"
+            - switch.turn_off: heater_relay
+
+  # Programma locale se Home Assistant è offline da troppo tempo
+  - interval: 30s
+    then:
+      - lambda: |-
+          bool offline_long = !id(ha_online) &&
+              (millis() - id(offline_since)) > (uint32_t) ${offline_grace_min} * 60000UL;
+          id(fallback_active) = offline_long;
+      - if:
+          condition:
+            lambda: return id(fallback_active);
+          then:
+            # niente riscaldamento né umidità "alla cieca"
+            - if:
+                condition:
+                  switch.is_on: mats_relay
+                then:
+                  - switch.turn_off: mats_relay
+            - if:
+                condition:
+                  switch.is_on: humid_relay
+                then:
+                  - switch.turn_off: humid_relay
+            # riscaldatore: solo una temperatura minima di sicurezza e solo con il sensore vivo
+            - lambda: |-
+                if (${fallback_heater_c} <= 0 || !id(air_ok) || !id(air_t).has_state()) {
+                  id(heater_relay).turn_off();
+                } else {
+                  float t = id(air_t).state;
+                  if (t >= ${fallback_heater_c} + 1.0f || t >= ${heater_max_c}) {
+                    id(heater_relay).turn_off();
+                  } else if (t <= ${fallback_heater_c} - 1.0f) {
+                    id(heater_relay).turn_on();
+                  }
+                }
+            # lampada secondo orario locale, solo se l'ora è valida e l'aria non è calda
+            - if:
+                condition:
+                  lambda: |-
+                    auto now = id(local_time).now();
+                    if (!now.is_valid() || ${fallback_lamp_hours} <= 0) return false;
+                    int start = ${fallback_lamp_start};
+                    int hour = now.hour;
+                    bool in_window = (hour - start + 24) % 24 < ${fallback_lamp_hours};
+                    bool air_ok = !id(air_t).has_state() || id(air_t).state < ${air_max_c};
+                    return in_window && air_ok;
+                then:
+                  - if:
+                      condition:
+                        switch.is_off: lamp_relay
+                      then:
+                        - switch.turn_on: lamp_relay
+                else:
+                  - if:
+                      condition:
+                        switch.is_on: lamp_relay
+                      then:
+                        - switch.turn_off: lamp_relay
+
+button:
+  - platform: restart
+    name: "Riavvia"
+    entity_category: config

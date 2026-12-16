@@ -1,0 +1,89 @@
+{
+  "entity": {
+    "sensor": {
+      "vpd": {
+        "default": "mdi:water-percent"
+      },
+      "tent_stage": {
+        "default": "mdi:sprout"
+      },
+      "substrate_target": {
+        "default": "mdi:thermometer-lines"
+      },
+      "light_hours": {
+        "default": "mdi:white-balance-sunny"
+      },
+      "next_irrigation": {
+        "default": "mdi:calendar-clock"
+      },
+      "last_irrigation": {
+        "default": "mdi:history"
+      },
+      "plants": {
+        "default": "mdi:chili-mild"
+      },
+      "next_event": {
+        "default": "mdi:calendar-star"
+      },
+      "next_fertilization": {
+        "default": "mdi:flask-outline"
+      },
+      "fertilizer_due": {
+        "default": "mdi:bottle-tonic-plus-outline"
+      }
+    },
+    "binary_sensor": {
+      "alert": {
+        "default": "mdi:alert-circle-outline"
+      },
+      "watering": {
+        "default": "mdi:water-pump"
+      }
+    },
+    "switch": {
+      "greenhouse_auto": {
+        "default": "mdi:robot"
+      },
+      "irrigation_auto": {
+        "default": "mdi:robot"
+      },
+      "irrigation_paused": {
+        "default": "mdi:pause-circle-outline"
+      },
+      "humidifier_auto": {
+        "default": "mdi:air-humidifier"
+      },
+      "heater_auto": {
+        "default": "mdi:radiator"
+      }
+    },
+    "button": {
+      "water_now": {
+        "default": "mdi:water"
+      },
+      "stop_water": {
+        "default": "mdi:water-off"
+      }
+    }
+  },
+  "services": {
+    "water_now": {
+      "service": "mdi:water"
+    },
+    "stop_water": {
+      "service": "mdi:water-off"
+    },
+    "set_stage": {
+      "service": "mdi:sprout"
+    },
+    "add_batch": {
+      "service": "mdi:plus-circle"
+    },
+    "ask_gemini": {
+      "service": "mdi:creation"
+    },
+    "mark_fed": {
+      "service": "mdi:bottle-tonic-plus"
+    }
+  }
+}

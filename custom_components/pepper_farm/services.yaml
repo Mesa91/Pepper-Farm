@@ -1,0 +1,115 @@
+water_now:
+  fields:
+    minutes:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 180
+          unit_of_measurement: min
+          mode: box
+
+stop_water: {}
+
+set_stage:
+  fields:
+    batch:
+      required: true
+      example: "Habanero"
+      selector:
+        text:
+    stage:
+      required: true
+      selector:
+        select:
+          translation_key: stage
+          options:
+            - germination
+            - seedling
+            - vegetative
+            - hardening
+            - outdoor
+            - fruiting
+            - done
+
+add_batch:
+  fields:
+    name:
+      required: true
+      example: "Habanero Orange"
+      selector:
+        text:
+    species:
+      required: false
+      selector:
+        select:
+          translation_key: species
+          options:
+            - annuum
+            - chinense
+            - baccatum
+            - frutescens
+            - pubescens
+    quantity:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 500
+          mode: box
+    sown_on:
+      required: false
+      selector:
+        date:
+    stage:
+      required: false
+      selector:
+        select:
+          translation_key: stage
+          options:
+            - germination
+            - seedling
+            - vegetative
+            - hardening
+            - outdoor
+            - fruiting
+            - done
+    notes:
+      required: false
+      selector:
+        text:
+          multiline: true
+    pot_liters:
+      required: false
+      selector:
+        number:
+          min: 0.1
+          max: 200
+          step: 0.1
+          unit_of_measurement: L
+          mode: box
+    in_ground:
+      required: false
+      selector:
+        boolean:
+
+mark_fed:
+  fields:
+    batch:
+      required: true
+      example: "Habanero"
+      selector:
+        text:
+    date:
+      required: false
+      selector:
+        date:
+
+ask_gemini:
+  fields:
+    question:
+      required: true
+      example: "Le foglie dei miei habanero ingialliscono, perché?"
+      selector:
+        text:
+          multiline: true

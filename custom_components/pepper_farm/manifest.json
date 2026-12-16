@@ -1,0 +1,23 @@
+{
+  "domain": "pepper_farm",
+  "name": "Pepper Farm",
+  "after_dependencies": [
+    "weather"
+  ],
+  "codeowners": [
+    "@Mesa91"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom"
+  ],
+  "documentation": "https://github.com/Mesa91/Pepper-Farm",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Mesa91/Pepper-Farm/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

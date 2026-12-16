@@ -1,0 +1,48 @@
+name: Verifica
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 5 * * 1"
+
+jobs:
+  hassfest:
+    name: Hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements_test.txt
+      - run: pytest -q
+
+  esphome:
+    name: ESPHome
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install esphome
+      - name: Valida le centraline
+        working-directory: esphome
+        run: |
+          cat > secrets.yaml <<'SECRETS'
+          wifi_ssid: "x"
+          wifi_password: "password123"
+          ap_password: "password123"
+          ota_password: "ota"
+          api_key: "xT8oTmw0TGwVQoN3o3mvEmJ0GeDpCQlP3iDSIkJ3d1A="
+          SECRETS
+          esphome config pepper-serra.yaml
+          esphome config pepper-irrigazione.yaml

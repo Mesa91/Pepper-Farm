@@ -1,0 +1,292 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Serra indoor",
+        "description": "Collega le entità della serra. Sono tutte facoltative: lascia vuoto quello che non hai.",
+        "data": {
+          "lamp": "Lampada (presa o luce)",
+          "mats": "Tappetini riscaldanti (presa o interruttore)",
+          "air_temp": "Temperatura dell'aria",
+          "air_humidity": "Umidità dell'aria",
+          "substrate_temp": "Temperatura del substrato",
+          "lamp_power": "Consumo della lampada",
+          "mats_power": "Consumo dei tappetini",
+          "soil_indoor": "Umidità del substrato",
+          "humidifier": "Umidificatore (presa o interruttore)",
+          "heater": "Riscaldatore dell'aria (presa o interruttore)",
+          "heater_power": "Consumo del riscaldatore"
+        },
+        "data_description": {
+          "substrate_temp": "Consigliata: con la sonda nel substrato il termostato è molto più preciso.",
+          "lamp_power": "Serve per avvisarti se la lampada è accesa ma non consuma.",
+          "heater": "Meglio un termoventilatore ceramico con manopola meccanica: il suo termostato resta come paracadute.",
+          "heater_power": "Facoltativo: avvisa se è acceso ma non consuma, o se è spento ma consuma (relè incollato)."
+        }
+      },
+      "garden": {
+        "title": "Giardino e irrigazione",
+        "description": "Valvola dell'impianto Claber e sensori all'aperto. Tutto facoltativo.",
+        "data": {
+          "valve": "Valvola dell'irrigazione",
+          "soil_outdoor": "Sensori di umidità del terreno",
+          "rain_24h": "Pioggia delle ultime 24 ore (mm)",
+          "outdoor_temp": "Temperatura esterna",
+          "weather": "Meteo (per le previsioni)"
+        }
+      },
+      "notify": {
+        "title": "Notifiche",
+        "description": "Servizi notify che ricevono avvisi e promemoria. Se non ne scegli, usa le notifiche di Home Assistant.",
+        "data": {
+          "notify": "Servizi di notifica"
+        }
+      },
+      "gemini": {
+        "title": "Gemini",
+        "description": "Per il consulente con foto e per la ricerca delle varietà. Usa una chiave gratuita di Google AI Studio.",
+        "data": {
+          "gemini_api_key": "Chiave API",
+          "gemini_model": "Modello"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Pepper Farm è già configurato."
+    }
+  },
+  "options": {
+    "step": {
+      "user": {
+        "title": "Serra indoor",
+        "description": "Collega le entità della serra. Sono tutte facoltative: lascia vuoto quello che non hai.",
+        "data": {
+          "lamp": "Lampada (presa o luce)",
+          "mats": "Tappetini riscaldanti (presa o interruttore)",
+          "air_temp": "Temperatura dell'aria",
+          "air_humidity": "Umidità dell'aria",
+          "substrate_temp": "Temperatura del substrato",
+          "lamp_power": "Consumo della lampada",
+          "mats_power": "Consumo dei tappetini",
+          "soil_indoor": "Umidità del substrato",
+          "humidifier": "Umidificatore (presa o interruttore)",
+          "heater": "Riscaldatore dell'aria (presa o interruttore)",
+          "heater_power": "Consumo del riscaldatore"
+        },
+        "data_description": {
+          "substrate_temp": "Consigliata: con la sonda nel substrato il termostato è molto più preciso.",
+          "lamp_power": "Serve per avvisarti se la lampada è accesa ma non consuma.",
+          "heater": "Meglio un termoventilatore ceramico con manopola meccanica: il suo termostato resta come paracadute.",
+          "heater_power": "Facoltativo: avvisa se è acceso ma non consuma, o se è spento ma consuma (relè incollato)."
+        }
+      },
+      "garden": {
+        "title": "Giardino e irrigazione",
+        "description": "Valvola dell'impianto Claber e sensori all'aperto. Tutto facoltativo.",
+        "data": {
+          "valve": "Valvola dell'irrigazione",
+          "soil_outdoor": "Sensori di umidità del terreno",
+          "rain_24h": "Pioggia delle ultime 24 ore (mm)",
+          "outdoor_temp": "Temperatura esterna",
+          "weather": "Meteo (per le previsioni)"
+        }
+      },
+      "notify": {
+        "title": "Notifiche",
+        "description": "Servizi notify che ricevono avvisi e promemoria. Se non ne scegli, usa le notifiche di Home Assistant.",
+        "data": {
+          "notify": "Servizi di notifica"
+        }
+      },
+      "gemini": {
+        "title": "Gemini",
+        "description": "Per il consulente con foto e per la ricerca delle varietà. Usa una chiave gratuita di Google AI Studio.",
+        "data": {
+          "gemini_api_key": "Chiave API",
+          "gemini_model": "Modello"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "vpd": {
+        "name": "VPD"
+      },
+      "tent_stage": {
+        "name": "Stadio serra"
+      },
+      "substrate_target": {
+        "name": "Temperatura obiettivo substrato"
+      },
+      "light_hours": {
+        "name": "Ore di luce"
+      },
+      "next_irrigation": {
+        "name": "Prossima irrigazione"
+      },
+      "last_irrigation": {
+        "name": "Ultima irrigazione"
+      },
+      "plants": {
+        "name": "Piante"
+      },
+      "next_event": {
+        "name": "Prossimo evento"
+      },
+      "next_fertilization": {
+        "name": "Prossima concimazione"
+      },
+      "fertilizer_due": {
+        "name": "Concimazioni da fare"
+      }
+    },
+    "binary_sensor": {
+      "alert": {
+        "name": "Allarme"
+      },
+      "watering": {
+        "name": "Irrigazione in corso"
+      }
+    },
+    "switch": {
+      "greenhouse_auto": {
+        "name": "Automazione serra"
+      },
+      "irrigation_auto": {
+        "name": "Automazione irrigazione"
+      },
+      "irrigation_paused": {
+        "name": "Pausa irrigazione"
+      },
+      "humidifier_auto": {
+        "name": "Automazione umidificatore"
+      },
+      "heater_auto": {
+        "name": "Automazione riscaldatore"
+      }
+    },
+    "button": {
+      "water_now": {
+        "name": "Irriga ora"
+      },
+      "stop_water": {
+        "name": "Ferma irrigazione"
+      }
+    }
+  },
+  "selector": {
+    "stage": {
+      "options": {
+        "germination": "Germinazione",
+        "seedling": "Piantina",
+        "vegetative": "Vegetativa",
+        "hardening": "Indurimento",
+        "outdoor": "In giardino",
+        "fruiting": "Fruttificazione",
+        "done": "Raccolto finito"
+      }
+    },
+    "species": {
+      "options": {
+        "annuum": "Capsicum annuum",
+        "chinense": "Capsicum chinense",
+        "baccatum": "Capsicum baccatum",
+        "frutescens": "Capsicum frutescens",
+        "pubescens": "Capsicum pubescens"
+      }
+    }
+  },
+  "services": {
+    "water_now": {
+      "name": "Irriga ora",
+      "description": "Apre la valvola per alcuni minuti.",
+      "fields": {
+        "minutes": {
+          "name": "Minuti",
+          "description": "Se vuoto, usa la durata standard."
+        }
+      }
+    },
+    "stop_water": {
+      "name": "Ferma irrigazione",
+      "description": "Chiude subito la valvola."
+    },
+    "set_stage": {
+      "name": "Cambia stadio",
+      "description": "Sposta un gruppo di piante a un altro stadio.",
+      "fields": {
+        "batch": {
+          "name": "Piante",
+          "description": "Nome o id del gruppo."
+        },
+        "stage": {
+          "name": "Stadio",
+          "description": "Nuovo stadio."
+        }
+      }
+    },
+    "add_batch": {
+      "name": "Aggiungi piante",
+      "description": "Registra un nuovo gruppo di piante.",
+      "fields": {
+        "name": {
+          "name": "Nome",
+          "description": "Varietà o nome del gruppo."
+        },
+        "species": {
+          "name": "Specie",
+          "description": ""
+        },
+        "quantity": {
+          "name": "Quantità",
+          "description": ""
+        },
+        "sown_on": {
+          "name": "Data di semina",
+          "description": ""
+        },
+        "stage": {
+          "name": "Stadio",
+          "description": ""
+        },
+        "notes": {
+          "name": "Note",
+          "description": ""
+        },
+        "pot_liters": {
+          "name": "Vaso (litri)",
+          "description": "Capienza del vaso in cui sta ora il gruppo."
+        },
+        "in_ground": {
+          "name": "In terra",
+          "description": "Il gruppo è piantato in terra, non in vaso."
+        }
+      }
+    },
+    "ask_gemini": {
+      "name": "Chiedi a Gemini",
+      "description": "Fa una domanda al consulente, con i dati di serra e piante.",
+      "fields": {
+        "question": {
+          "name": "Domanda",
+          "description": ""
+        }
+      }
+    },
+    "mark_fed": {
+      "name": "Concimate",
+      "description": "Segna che hai concimato un gruppo di piante (oggi o in una data).",
+      "fields": {
+        "batch": {
+          "name": "Piante",
+          "description": "Nome o id del gruppo."
+        },
+        "date": {
+          "name": "Data",
+          "description": "Se vuota, oggi."
+        }
+      }
+    }
+  }
+}
