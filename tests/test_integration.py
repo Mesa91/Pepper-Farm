@@ -1402,25 +1402,25 @@ async def test_seed_archive_flow_and_automatic_use(hass, freezer):
 async def test_seed_shu_is_saved_edited_and_cleared(hass, freezer):
     freezer.move_to(NOON_JAN)
     _, coordinator = await sowing_setup(hass)
-    pack = await coordinator.async_save_seed({"name": "Cayenna", "species": "annuum", "year": 2025, "qty": 10,
-                                              "shu_min": "30.000", "shu_max": "50.000"})
+    pack = await coordinator.async_save_seed({"name": "Reaper", "species": "chinense", "year": 2025, "qty": 10,
+                                              "shu": "2.200.000"})
     view = coordinator.panel_state()["seeds"][0]
-    assert view["shu_text"] == "30.000–50.000 SHU" and (view["shu_min"], view["shu_max"]) == (30000, 50000)
-    # modificando e togliendo il secondo valore resta uno solo
-    await coordinator.async_save_seed({"id": pack["id"], "name": "Cayenna", "species": "annuum", "year": 2025, "qty": 10,
-                                       "shu_min": "40000", "shu_max": ""})
-    assert coordinator.panel_state()["seeds"][0]["shu_text"] == "40.000 SHU"
-    # svuotando i campi si cancellano
-    await coordinator.async_save_seed({"id": pack["id"], "name": "Cayenna", "species": "annuum", "year": 2025, "qty": 10,
-                                       "shu_min": "", "shu_max": ""})
+    assert view["shu_text"] == "2.200.000 SHU" and view["shu"] == 2200000
+    # cambiare il valore
+    await coordinator.async_save_seed({"id": pack["id"], "name": "Reaper", "species": "chinense", "year": 2025, "qty": 10,
+                                       "shu": "1500000"})
+    assert coordinator.panel_state()["seeds"][0]["shu_text"] == "1.500.000 SHU"
+    # svuotando il campo si cancella
+    await coordinator.async_save_seed({"id": pack["id"], "name": "Reaper", "species": "chinense", "year": 2025, "qty": 10,
+                                       "shu": ""})
     assert coordinator.panel_state()["seeds"][0]["shu_text"] == ""
     with pytest.raises(ServiceValidationError, match="SHU"):
-        await coordinator.async_save_seed({"id": pack["id"], "name": "Cayenna", "shu_min": "tanti"})
+        await coordinator.async_save_seed({"id": pack["id"], "name": "Reaper", "shu": "tanti"})
     # una bustina della 1.0.3, salvata senza SHU, si legge senza errori
     coordinator.stored["seeds"].append({"id": "old00001", "added": "2026-01-01", "name": "Vecchia", "species": "annuum",
                                         "year": 2024, "qty": 5, "source": "", "note": ""})
     old = next(v for v in coordinator.panel_state()["seeds"] if v["id"] == "old00001")
-    assert old["shu_text"] == "" and old["shu_min"] is None
+    assert old["shu_text"] == "" and old["shu"] is None
 
 
 async def test_seed_archive_websocket(hass, hass_ws_client):
@@ -1437,9 +1437,9 @@ async def test_seed_archive_websocket(hass, hass_ws_client):
     assert msg["success"], msg
     sid = msg["result"]["seeds"][0]["id"]
     msg = await call(2, "seed_save", seed={"id": sid, "name": "Jalapeño", "species": "annuum", "year": 2025, "qty": 8,
-                                            "shu_min": "2.500", "shu_max": "8.000"})
-    assert msg["success"] and msg["result"]["seeds"][0]["shu_text"] == "2.500–8.000 SHU"
-    assert not (await call(3, "seed_save", seed={"name": "X", "shu_min": "-1"}))["success"]
+                                            "shu": "5.000"})
+    assert msg["success"] and msg["result"]["seeds"][0]["shu_text"] == "5.000 SHU"
+    assert not (await call(3, "seed_save", seed={"name": "X", "shu": "-1"}))["success"]
     assert (await call(4, "seed_use", seed_id=sid, qty=3))["result"]["seeds"][0]["qty"] == 5
     assert not (await call(5, "seed_use", seed_id=sid, qty=0))["success"]
     assert (await call(6, "seed_delete", seed_id=sid))["result"]["seeds"] == []

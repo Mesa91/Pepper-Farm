@@ -1290,19 +1290,11 @@ def parse_shu(raw: Any) -> int | None:
     return int(round(value))
 
 
-def shu_text(shu_min: int | None, shu_max: int | None) -> str:
-    """Es. «30.000–50.000 SHU» o «2.200.000 SHU»; vuoto se non indicati."""
-    if shu_min is None and shu_max is None:
+def shu_text(shu: int | None) -> str:
+    """Es. «2.200.000 SHU»; vuoto se non indicati."""
+    if shu is None:
         return ""
-
-    def fmt(n: int) -> str:
-        return f"{n:,}".replace(",", ".")
-
-    if shu_min is None:
-        return f"{fmt(shu_max)} SHU"
-    if shu_max is None or shu_max == shu_min:
-        return f"{fmt(shu_min)} SHU"
-    return f"{fmt(shu_min)}–{fmt(shu_max)} SHU"
+    return f"{shu:,}".replace(",", ".") + " SHU"
 
 
 def clean_seed_pack(payload: dict[str, Any], today: date) -> dict[str, Any]:
@@ -1322,19 +1314,11 @@ def clean_seed_pack(payload: dict[str, Any], today: date) -> dict[str, Any]:
         raise ValueError("La quantità non è valida") from None
     if qty < 0 or qty > SEED_MAX_QTY:
         raise ValueError("La quantità non è valida")
-    shu_min = parse_shu(payload.get("shu_min"))
-    shu_max = parse_shu(payload.get("shu_max"))
-    if shu_min is None and shu_max is not None:
-        shu_min, shu_max = shu_max, None      # un solo valore: lo tengo come minimo
-    if shu_min is not None and shu_max is not None:
-        if shu_max < shu_min:
-            raise ValueError("Gli SHU massimi non possono essere meno dei minimi")
-        if shu_max == shu_min:
-            shu_max = None
+    shu = parse_shu(payload.get("shu"))
     return {
         "name": name, "species": species, "year": year, "qty": qty,
         "source": str(payload.get("source") or "").strip()[:60],
-        "shu_min": shu_min, "shu_max": shu_max,
+        "shu": shu,
         "note": str(payload.get("note") or "").strip()[:200],
     }
 
@@ -1350,12 +1334,12 @@ def seed_view(pack: dict[str, Any], today: date) -> dict[str, Any]:
     else:
         status, text = "old", "Vecchi: fai prima una prova di germinazione"
     qty = int(pack.get("qty") or 0)
+    shu = pack["shu"] if "shu" in pack else pack.get("shu_min")   # la 1.0.4 salvava «shu_min»
     view.update({
         "age_years": age, "status": status, "status_text": text,
         "low": qty <= SEED_LOW_QTY, "empty": qty <= 0,
         "species_label": species_info(pack.get("species"))["label"],
-        "shu_min": pack.get("shu_min"), "shu_max": pack.get("shu_max"),
-        "shu_text": shu_text(pack.get("shu_min"), pack.get("shu_max")),
+        "shu": shu, "shu_text": shu_text(shu),
     })
     return view
 

@@ -747,22 +747,13 @@ def test_clean_seed_pack_validates():
             logic.clean_seed_pack(bad, T)
 
 
-def test_seed_shu_single_value_and_range():
-    one = logic.clean_seed_pack({"name": "Reaper", "shu_min": "2200000"}, T)
-    assert one["shu_min"] == 2200000 and one["shu_max"] is None
-    rng = logic.clean_seed_pack({"name": "Cayenna", "shu_min": 30000, "shu_max": "50000"}, T)
-    assert (rng["shu_min"], rng["shu_max"]) == (30000, 50000)
-    # solo il secondo campo: diventa il valore unico
-    only_max = logic.clean_seed_pack({"name": "X", "shu_max": "8000"}, T)
-    assert (only_max["shu_min"], only_max["shu_max"]) == (8000, None)
-    # valori uguali: un solo valore; zero è valido (peperone dolce)
-    same = logic.clean_seed_pack({"name": "X", "shu_min": 5000, "shu_max": 5000}, T)
-    assert (same["shu_min"], same["shu_max"]) == (5000, None)
-    sweet = logic.clean_seed_pack({"name": "Dolce", "shu_min": "0"}, T)
-    assert sweet["shu_min"] == 0 and logic.seed_view({**sweet, "year": 2026}, T)["shu_text"] == "0 SHU"
-    # non indicati
-    none = logic.clean_seed_pack({"name": "X", "shu_min": "", "shu_max": None}, T)
-    assert none["shu_min"] is None and none["shu_max"] is None
+def test_seed_shu_is_one_optional_value():
+    p = logic.clean_seed_pack({"name": "Reaper", "shu": "2200000"}, T)
+    assert p["shu"] == 2200000 and "shu_min" not in p and "shu_max" not in p
+    assert logic.clean_seed_pack({"name": "Dolce", "shu": 0}, T)["shu"] == 0      # zero è valido: peperone dolce
+    for empty in ("", "   ", None):
+        assert logic.clean_seed_pack({"name": "X", "shu": empty}, T)["shu"] is None
+    assert logic.clean_seed_pack({"name": "X"}, T)["shu"] is None
 
 
 def test_seed_shu_parsing_accepts_italian_writing():
@@ -771,25 +762,28 @@ def test_seed_shu_parsing_accepts_italian_writing():
     assert logic.parse_shu(" 30 000 SHU ") == 30000
     assert logic.parse_shu("2500,7") == 2501
     assert logic.parse_shu("1.5") == 2
-    assert logic.parse_shu("") is None and logic.parse_shu(None) is None and logic.parse_shu("   ") is None
+    assert logic.parse_shu("") is None and logic.parse_shu(None) is None
     assert logic.parse_shu(8000.0) == 8000
 
 
 def test_seed_shu_rejects_nonsense():
     for bad in ("abc", "-5", "6000000", "nan", "inf", True):
         with pytest.raises(ValueError, match="SHU"):
-            logic.clean_seed_pack({"name": "X", "shu_min": bad}, T)
-    with pytest.raises(ValueError, match="massimi"):
-        logic.clean_seed_pack({"name": "X", "shu_min": 50000, "shu_max": 30000}, T)
+            logic.clean_seed_pack({"name": "X", "shu": bad}, T)
 
 
-def test_seed_view_shu_text_and_old_packs_without_shu():
+def test_seed_view_shu_text_and_older_packs():
     base = {"name": "R", "species": "chinense", "qty": 10, "year": 2026}
-    assert logic.seed_view({**base, "shu_min": 30000, "shu_max": 50000}, T)["shu_text"] == "30.000–50.000 SHU"
-    assert logic.seed_view({**base, "shu_min": 2200000}, T)["shu_text"] == "2.200.000 SHU"
-    # bustina salvata dalla 1.0.3, senza i campi SHU
+    v = logic.seed_view({**base, "shu": 2200000}, T)
+    assert v["shu"] == 2200000 and v["shu_text"] == "2.200.000 SHU"
+    assert logic.seed_view({**base, "shu": 0}, T)["shu_text"] == "0 SHU"
+    # bustina della 1.0.3, senza SHU
     old = logic.seed_view(base, T)
-    assert old["shu_text"] == "" and old["shu_min"] is None and old["shu_max"] is None
+    assert old["shu"] is None and old["shu_text"] == ""
+    # bustina salvata dalla 1.0.4, che aveva «shu_min»: il valore non si perde
+    assert logic.seed_view({**base, "shu_min": 30000, "shu_max": 50000}, T)["shu_text"] == "30.000 SHU"
+    # ma se c'è «shu» (anche vuoto) vale quello
+    assert logic.seed_view({**base, "shu": None, "shu_min": 30000}, T)["shu_text"] == ""
 
 
 def test_seed_view_ages_and_flags():
