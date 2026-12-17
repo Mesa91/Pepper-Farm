@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -1260,6 +1261,48 @@ SEED_FRESH_YEARS = 2   # fino a 2 anni i semi germinano come nuovi
 SEED_OK_YEARS = 4      # fino a 4 anni vanno ancora bene, con qualche seme in più
 SEED_LOW_QTY = 5
 SEED_MAX_QTY = 100000
+SHU_MAX = 5_000_000    # oltre i 3,2 milioni dei peperoncini più forti al mondo non ha senso
+
+
+def parse_shu(raw: Any) -> int | None:
+    """Gli SHU (unità Scoville) scritti dall'utente: vuoto = non indicato.
+
+    Accetta anche i punti come separatore delle migliaia ("30.000") e la virgola decimale.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("Gli SHU non sono validi")
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+    else:
+        text = str(raw).strip().lower().replace("shu", "").replace(" ", "").replace("'", "")
+        if not text:
+            return None
+        if re.fullmatch(r"\d{1,3}(\.\d{3})+", text):
+            text = text.replace(".", "")
+        try:
+            value = float(text.replace(",", "."))
+        except ValueError:
+            raise ValueError("Gli SHU non sono validi") from None
+    if math.isnan(value) or value < 0 or value > SHU_MAX:
+        raise ValueError(f"Gli SHU devono essere tra 0 e {SHU_MAX:,}".replace(",", "."))
+    return int(round(value))
+
+
+def shu_text(shu_min: int | None, shu_max: int | None) -> str:
+    """Es. «30.000–50.000 SHU» o «2.200.000 SHU»; vuoto se non indicati."""
+    if shu_min is None and shu_max is None:
+        return ""
+
+    def fmt(n: int) -> str:
+        return f"{n:,}".replace(",", ".")
+
+    if shu_min is None:
+        return f"{fmt(shu_max)} SHU"
+    if shu_max is None or shu_max == shu_min:
+        return f"{fmt(shu_min)} SHU"
+    return f"{fmt(shu_min)}–{fmt(shu_max)} SHU"
 
 
 def clean_seed_pack(payload: dict[str, Any], today: date) -> dict[str, Any]:
@@ -1279,9 +1322,19 @@ def clean_seed_pack(payload: dict[str, Any], today: date) -> dict[str, Any]:
         raise ValueError("La quantità non è valida") from None
     if qty < 0 or qty > SEED_MAX_QTY:
         raise ValueError("La quantità non è valida")
+    shu_min = parse_shu(payload.get("shu_min"))
+    shu_max = parse_shu(payload.get("shu_max"))
+    if shu_min is None and shu_max is not None:
+        shu_min, shu_max = shu_max, None      # un solo valore: lo tengo come minimo
+    if shu_min is not None and shu_max is not None:
+        if shu_max < shu_min:
+            raise ValueError("Gli SHU massimi non possono essere meno dei minimi")
+        if shu_max == shu_min:
+            shu_max = None
     return {
         "name": name, "species": species, "year": year, "qty": qty,
         "source": str(payload.get("source") or "").strip()[:60],
+        "shu_min": shu_min, "shu_max": shu_max,
         "note": str(payload.get("note") or "").strip()[:200],
     }
 
@@ -1301,6 +1354,8 @@ def seed_view(pack: dict[str, Any], today: date) -> dict[str, Any]:
         "age_years": age, "status": status, "status_text": text,
         "low": qty <= SEED_LOW_QTY, "empty": qty <= 0,
         "species_label": species_info(pack.get("species"))["label"],
+        "shu_min": pack.get("shu_min"), "shu_max": pack.get("shu_max"),
+        "shu_text": shu_text(pack.get("shu_min"), pack.get("shu_max")),
     })
     return view
 

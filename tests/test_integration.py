@@ -1399,6 +1399,30 @@ async def test_seed_archive_flow_and_automatic_use(hass, freezer):
         await coordinator.async_delete_seed(pack["id"])
 
 
+async def test_seed_shu_is_saved_edited_and_cleared(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    _, coordinator = await sowing_setup(hass)
+    pack = await coordinator.async_save_seed({"name": "Cayenna", "species": "annuum", "year": 2025, "qty": 10,
+                                              "shu_min": "30.000", "shu_max": "50.000"})
+    view = coordinator.panel_state()["seeds"][0]
+    assert view["shu_text"] == "30.000–50.000 SHU" and (view["shu_min"], view["shu_max"]) == (30000, 50000)
+    # modificando e togliendo il secondo valore resta uno solo
+    await coordinator.async_save_seed({"id": pack["id"], "name": "Cayenna", "species": "annuum", "year": 2025, "qty": 10,
+                                       "shu_min": "40000", "shu_max": ""})
+    assert coordinator.panel_state()["seeds"][0]["shu_text"] == "40.000 SHU"
+    # svuotando i campi si cancellano
+    await coordinator.async_save_seed({"id": pack["id"], "name": "Cayenna", "species": "annuum", "year": 2025, "qty": 10,
+                                       "shu_min": "", "shu_max": ""})
+    assert coordinator.panel_state()["seeds"][0]["shu_text"] == ""
+    with pytest.raises(ServiceValidationError, match="SHU"):
+        await coordinator.async_save_seed({"id": pack["id"], "name": "Cayenna", "shu_min": "tanti"})
+    # una bustina della 1.0.3, salvata senza SHU, si legge senza errori
+    coordinator.stored["seeds"].append({"id": "old00001", "added": "2026-01-01", "name": "Vecchia", "species": "annuum",
+                                        "year": 2024, "qty": 5, "source": "", "note": ""})
+    old = next(v for v in coordinator.panel_state()["seeds"] if v["id"] == "old00001")
+    assert old["shu_text"] == "" and old["shu_min"] is None
+
+
 async def test_seed_archive_websocket(hass, hass_ws_client):
     async_mock_service(hass, "homeassistant", "turn_on")
     async_mock_service(hass, "homeassistant", "turn_off")
@@ -1412,13 +1436,17 @@ async def test_seed_archive_websocket(hass, hass_ws_client):
     msg = await call(1, "seed_save", seed={"name": "Jalapeño", "species": "annuum", "year": 2025, "qty": 8})
     assert msg["success"], msg
     sid = msg["result"]["seeds"][0]["id"]
-    assert (await call(2, "seed_use", seed_id=sid, qty=3))["result"]["seeds"][0]["qty"] == 5
-    assert not (await call(3, "seed_use", seed_id=sid, qty=0))["success"]
-    assert (await call(4, "seed_delete", seed_id=sid))["result"]["seeds"] == []
-    msg = await call(5, "harvest_save", harvest={"name": "Jalapeño", "species": "annuum", "count": 4, "grams": 30})
+    msg = await call(2, "seed_save", seed={"id": sid, "name": "Jalapeño", "species": "annuum", "year": 2025, "qty": 8,
+                                            "shu_min": "2.500", "shu_max": "8.000"})
+    assert msg["success"] and msg["result"]["seeds"][0]["shu_text"] == "2.500–8.000 SHU"
+    assert not (await call(3, "seed_save", seed={"name": "X", "shu_min": "-1"}))["success"]
+    assert (await call(4, "seed_use", seed_id=sid, qty=3))["result"]["seeds"][0]["qty"] == 5
+    assert not (await call(5, "seed_use", seed_id=sid, qty=0))["success"]
+    assert (await call(6, "seed_delete", seed_id=sid))["result"]["seeds"] == []
+    msg = await call(7, "harvest_save", harvest={"name": "Jalapeño", "species": "annuum", "count": 4, "grams": 30})
     assert msg["success"] and msg["result"]["harvest"]["total_grams"] == 30
     hid = msg["result"]["harvest"]["recent"][0]["id"]
-    assert (await call(6, "harvest_delete", harvest_id=hid))["result"]["harvest"]["entries"] == 0
+    assert (await call(8, "harvest_delete", harvest_id=hid))["result"]["harvest"]["entries"] == 0
 
 
 # ---------------------------------------------------------------- foto

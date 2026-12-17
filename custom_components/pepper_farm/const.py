@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 DOMAIN = "pepper_farm"
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 TITLE = "Pepper Farm"
 
 STORAGE_KEY = f"{DOMAIN}.data"

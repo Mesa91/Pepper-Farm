@@ -14,7 +14,7 @@ App per **Home Assistant** che gestisce i peperoncini dal seme al raccolto:
 - **Foto delle piante**: un diario fotografico per ogni gruppo, con analisi facoltativa di Gemini che confronta anche con la foto precedente.
 - **Fotovoltaico**: quando c'è energia che avanza, la serra si scalda un po' di più (sempre sotto i limiti di sicurezza).
 - **Etichette QR**: stampi un QR per ogni gruppo di piante; inquadrandolo col telefono si apre quel gruppo con le azioni rapide.
-- **Archivio semi**: le bustine con anno e quantità, con l'avviso sui semi vecchi; l'ammollo e la semina scalano i semi usati.
+- **Archivio semi**: le bustine con anno, quantità, provenienza e piccantezza (SHU), con l'avviso sui semi vecchi; l'ammollo e la semina scalano i semi usati.
 
 I valori di partenza vengono dalle guide di coltivazione di Semi Strani (Carlo Martini): temperature, umidità, concimazione, vaso e indurimento. Sono tutti modificabili.
 
@@ -101,7 +101,7 @@ Se il terreno è molto secco irriga comunque. Se fa molto caldo aggiunge un cicl
 
 **Etichette QR.** Il codice contiene l'indirizzo con cui apri Home Assistant (per esempio `http://homeassistant.local:8123/pepper-farm?g=…`): puoi cambiarlo nella finestra dell'etichetta, così funziona anche dal telefono. Il telefono deve poter raggiungere quell'indirizzo, e se non hai già fatto l'accesso Home Assistant te lo chiede prima di aprire il gruppo. Il pannello è solo per gli amministratori.
 
-**Archivio semi.** I semi di uno o due anni germinano come nuovi; da tre a quattro anni vanno ancora bene ma conviene seminarne qualcuno in più; da cinque anni in su conviene una prova di germinazione prima di contarci. Quando fai un ammollo (o una semina senza ammollo) puoi scegliere la bustina: i semi usati vengono tolti da soli.
+**Archivio semi.** I semi di uno o due anni germinano come nuovi; da tre a quattro anni vanno ancora bene ma conviene seminarne qualcuno in più; da cinque anni in su conviene una prova di germinazione prima di contarci. Quando fai un ammollo (o una semina senza ammollo) puoi scegliere la bustina: i semi usati vengono tolti da soli. Per ogni bustina puoi indicare la piccantezza in **SHU** (unità Scoville): un solo valore (es. 2.200.000) oppure un intervallo (es. 30.000–50.000); lo scrivi anche con i punti delle migliaia e compare in una pillola 🌶️ sulla scheda. Le bustine salvate con la 1.0.3 restano com'erano, senza SHU, finché non le modifichi.
 
 **Calendario.** Una volta al giorno (ora a scelta) manda i promemoria in scadenza. Controlla anche il meteo per dirti quando è il momento giusto di trapiantare (minime sopra soglia per alcuni giorni) e avvisa se le piante in giardino rischiano il freddo.
 
@@ -156,6 +156,6 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-I test sono 156: la logica pura (VPD, termostato, umidificatore, riscaldatore, concimazione, vaso, indurimento, finestra della lampada, decisione di irrigazione, calendario, ammollo e vaschette, fotovoltaico, storico, raccolti, semi e foto) e l'integrazione completa su Home Assistant (configurazione, sicurezze, notifiche, pannello e scheda via websocket).
+I test sono 161: la logica pura (VPD, termostato, umidificatore, riscaldatore, concimazione, vaso, indurimento, finestra della lampada, decisione di irrigazione, calendario, ammollo e vaschette, fotovoltaico, storico, raccolti, semi e foto) e l'integrazione completa su Home Assistant (configurazione, sicurezze, notifiche, pannello e scheda via websocket).
 
 Le centraline ESPHome sono verificate come configurazione (`esphome config`); la compilazione e la prova sul campo vanno fatte con la tua scheda.

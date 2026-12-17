@@ -1344,7 +1344,7 @@ class PepperFarmPanel extends HTMLElement {
     const packs = this._state.seeds || [];
     const rows = packs.map((p) => {
       const cls = p.status === "fresh" ? "on" : p.status === "ok" ? "warn" : "bad";
-      return `<div class="seedrow"><div><b>${esc(p.name)}</b> <span class="pill">${p.qty} semi</span> ${p.low && !p.empty ? `<span class="pill warn">ne restano pochi</span>` : ""}${p.empty ? `<span class="pill bad">finiti</span>` : ""}</div>
+      return `<div class="seedrow"><div><b>${esc(p.name)}</b> <span class="pill">${p.qty} semi</span> ${p.shu_text ? `<span class="pill">🌶️ ${esc(p.shu_text)}</span>` : ""} ${p.low && !p.empty ? `<span class="pill warn">ne restano pochi</span>` : ""}${p.empty ? `<span class="pill bad">finiti</span>` : ""}</div>
         <div class="muted"><i>${esc(p.species_label)}</i> · del ${p.year}${p.source ? ` · ${esc(p.source)}` : ""}${p.note ? ` · ${esc(p.note)}` : ""}</div>
         <div><span class="pill ${cls}">${esc(p.status_text)}</span></div>
         <div class="row" style="margin-top:6px"><button class="btn ghost" data-act="seed-use" data-id="${p.id}" ${p.empty ? "disabled" : ""}>Usa semi</button>
@@ -1366,6 +1366,9 @@ class PepperFarmPanel extends HTMLElement {
       <div class="fields"><div class="f"><label>Anno dei semi</label><input id="sd-year" type="number" min="1990" max="${new Date().getFullYear()}" value="${esc(k.year ?? "")}"></div>
         <div class="f"><label>Quanti semi</label><input id="sd-qty" type="number" min="0" max="100000" inputmode="numeric" value="${esc(k.qty ?? 0)}"></div></div>
       <div class="f"><label>Provenienza</label><input id="sd-source" value="${esc(k.source || "")}" placeholder="Es. Semi Strani"></div>
+      <div class="fields"><div class="f"><label>Piccantezza SHU (da)</label><input id="sd-shu-min" type="text" inputmode="numeric" value="${esc(k.shu_min ?? "")}" placeholder="Es. 1500000"></div>
+        <div class="f"><label>Fino a (facoltativo)</label><input id="sd-shu-max" type="text" inputmode="numeric" value="${esc(k.shu_max ?? "")}" placeholder="Es. 2200000"></div></div>
+      <div class="hint">SHU sono le unità Scoville, cioè la piccantezza. Se conosci un solo valore, compila solo il primo campo.</div>
       <div class="f"><label>Note</label><input id="sd-note" value="${esc(k.note || "")}"></div>
       <div class="row"><button class="btn" data-act="seed-save">Salva</button><button class="btn ghost" data-act="modal-close">Annulla</button>
         ${k.id ? `<button class="btn danger" data-act="seed-delete" data-id="${k.id}" style="margin-left:auto">Elimina</button>` : ""}</div>
@@ -1375,7 +1378,7 @@ class PepperFarmPanel extends HTMLElement {
   async _saveSeed() {
     const g = (id) => this._field(id).value;
     const seed = { id: this._modal.seed.id, name: g("sd-name"), species: g("sd-species"), year: parseInt(g("sd-year"), 10) || new Date().getFullYear(),
-      qty: parseInt(g("sd-qty"), 10) || 0, source: g("sd-source"), note: g("sd-note") };
+      qty: parseInt(g("sd-qty"), 10) || 0, source: g("sd-source"), shu_min: g("sd-shu-min"), shu_max: g("sd-shu-max"), note: g("sd-note") };
     const result = await this._call("seed_save", { seed }, "Bustina salvata");
     if (result) { this._modal = null; this._render(); }
   }
