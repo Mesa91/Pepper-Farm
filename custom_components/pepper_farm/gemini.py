@@ -208,3 +208,26 @@ def parse_variety(text: str) -> dict[str, Any]:
         "germ_days_max": number("germ_days_max"),
         "notes": str(data.get("notes") or "")[:200],
     }
+
+
+def photo_prompt(
+    name: str, species: str, stage: str, age_days: int | None, taken: str,
+    previous: dict[str, Any] | None,
+) -> str:
+    """Richiesta per l'analisi di una foto del diario di un gruppo di piante."""
+    parts = [
+        f"Questa è una foto del gruppo di piante «{name}»"
+        + (f" ({species})" if species else "")
+        + (f", stadio {stage}" if stage else "")
+        + (f", {age_days} giorni dalla semina" if age_days is not None else "")
+        + f", scattata il {taken}.",
+        "Descrivi in poche righe come stanno le piante e segnala solo i problemi che vedi davvero, "
+        "con un consiglio pratico per ciascuno. Se sembra tutto a posto, dillo.",
+    ]
+    if previous and previous.get("analysis"):
+        before = str(previous["analysis"]).strip().replace("\n", " ")[:300]
+        parts.append(
+            f"L'analisi della foto precedente ({str(previous.get('t', ''))[:10]}) diceva: «{before}». "
+            "Dì se la situazione è migliorata o peggiorata."
+        )
+    return " ".join(parts)

@@ -597,3 +597,192 @@ def test_clean_cells_checks_free_and_inside():
     with pytest.raises(ValueError, match="non valido"):
         logic.clean_cells([4, 4, 4], set(), [["a", 1]])
     assert logic.clean_cells([4], set(), None) == []
+
+
+# ---------------------------------------------------------------- fotovoltaico
+import base64  # noqa: E402
+
+import pytest  # noqa: E402
+
+GH = logic.DEFAULT_SETTINGS["greenhouse"]
+
+
+def test_solar_surplus_needs_a_fresh_sensor_and_can_be_inverted():
+    assert logic.solar_surplus(800, True, False) == 800
+    assert logic.solar_surplus(-800, True, True) == 800
+    assert logic.solar_surplus(800, False, False) is None
+    assert logic.solar_surplus(None, True, False) is None
+
+
+def test_solar_active_has_hysteresis():
+    assert not logic.solar_active(400, 500, False)
+    assert logic.solar_active(500, 500, False)
+    assert logic.solar_active(350, 500, True)      # resta acceso fino al 60 % della soglia
+    assert not logic.solar_active(290, 500, True)
+    assert not logic.solar_active(None, 500, True)
+    assert not logic.solar_active(-100, 500, True)
+
+
+def _demand(stage="seedling", species="annuum"):
+    return logic.tent_demand([batch(stage, species, sown="2026-01-10")], GH)
+
+
+def test_solar_boost_raises_targets_but_never_past_the_safety_caps():
+    base = _demand()
+    assert base["active"] and base["substrate_c"] == 24.0
+    boosted = logic.apply_solar_boost(base, GH, True)
+    assert boosted["solar_boost"] and boosted["substrate_c"] == 25.0
+    assert boosted["heater_c"] == 24.5 and boosted["air_heat_c"] == 24.5
+    # limiti: substrato massimo 28 - isteresi 1 - 0.5, aria sotto il massimo dello stadio
+    big = logic.apply_solar_boost(base, {**GH, "solar_boost_substrate_c": 20, "solar_boost_air_c": 20}, True)
+    assert big["substrate_c"] <= GH["substrate_hard_max_c"] - GH["hysteresis_c"] - 0.5
+    assert big["heater_c"] <= GH["heater_hard_max_c"] - GH["heater_hysteresis_c"]
+    assert big["heater_c"] <= base["profile"]["air_max"] - 1.0
+
+
+def test_solar_boost_off_or_idle_changes_nothing():
+    base = _demand()
+    off = logic.apply_solar_boost(base, GH, False)
+    assert not off["solar_boost"] and off["substrate_c"] == base["substrate_c"]
+    idle = logic.apply_solar_boost(logic.tent_demand([], GH), GH, True)
+    assert not idle["solar_boost"]
+
+
+def test_solar_boost_never_lowers_an_already_high_target():
+    base = {**_demand(), "heater_c": 29.5}
+    out = logic.apply_solar_boost(base, GH, True)
+    assert out["heater_c"] == 29.5
+
+
+# ---------------------------------------------------------------- storico
+def test_series_point_keeps_valid_numbers_and_flag_mask():
+    p = logic.series_point(1000.7, {"a": 24.46, "h": "bad", "s": None, "v": 1.234, "o": float("nan")},
+                           {"lamp": True, "heater": True, "mats": False})
+    assert p["t"] == 1000 and p["a"] == 24.5 and p["h"] is None and p["s"] is None
+    assert p["v"] == 1.23 and p["o"] is None and p["f"] == 1 + 8
+
+
+def test_series_prune_drops_old_and_broken_points():
+    now = 10 * 86400
+    pts = [{"t": 1}, {"t": now - 9 * 86400}, {"t": now - 3600}, {"t": "x"}, "oops"]
+    assert logic.series_prune(pts, now) == [{"t": now - 3600}]
+
+
+def test_series_view_averages_per_bucket_and_reports_gaps_and_flags():
+    now = 100_000
+    pts = []
+    for i in range(0, 12):  # un'ora di campioni a 5 minuti, aria da 20 a 31
+        pts.append({"t": now - 3600 + i * 300, "a": 20.0 + i, "h": None, "s": None, "v": None,
+                    "o": None, "w": None, "f": 1 if i % 2 == 0 else 0})
+    view = logic.series_view(pts, now, 2)
+    assert view["n"] == len(view["a"]) and view["step"] == 300
+    assert view["range"]["a"] == [20.0, 31.0]
+    assert sum(1 for v in view["a"] if v is not None) == 12
+    assert view["h"] == [None] * view["n"]
+    assert 0 < max(x for x in view["flags"]["lamp"] if x is not None) <= 1
+    # 7 giorni: meno punti, comunque sotto il limite
+    week = logic.series_view(pts, now, 168)
+    assert week["n"] <= 241 and week["step"] > 300
+    assert len(week["a"]) == week["n"]
+
+
+def test_series_view_ignores_points_out_of_range():
+    now = 100_000
+    pts = [{"t": now - 10 * 3600, "a": 99.0, "f": 0}, {"t": now - 60, "a": 22.0, "f": 0}]
+    view = logic.series_view(pts, now, 2)
+    assert view["range"]["a"] == [22.0, 22.0]
+
+
+# ---------------------------------------------------------------- raccolto
+T = date(2026, 8, 10)
+BATCHES = [{"id": "b1", "name": "Reaper", "species": "chinense", "qty": 4},
+           {"id": "b2", "name": "Jalapeño", "species": "annuum", "qty": 2}]
+
+
+def test_clean_harvest_uses_the_batch_and_validates():
+    h = logic.clean_harvest({"batch_id": "b1", "count": "12", "grams": "85.5"}, T, BATCHES)
+    assert h["name"] == "Reaper" and h["species"] == "chinense" and h["batch_id"] == "b1"
+    assert h["count"] == 12 and h["grams"] == 85.5 and h["date"] == "2026-08-10"
+    free = logic.clean_harvest({"name": "  Bhut ", "species": "boh", "count": 3, "date": "2026-08-01"}, T, [])
+    assert free["name"] == "Bhut" and free["species"] == logic.DEFAULT_SPECIES and free["batch_id"] is None
+    for bad, text in (
+        ({"count": 3}, "varietà"),
+        ({"batch_id": "b1"}, "quanti"),
+        ({"batch_id": "b1", "count": -1}, "negativi"),
+        ({"batch_id": "b1", "count": "x"}, "non è valido"),
+        ({"batch_id": "b1", "grams": float("inf")}, "negativi"),
+        ({"batch_id": "b1", "count": 99999}, "grandi"),
+        ({"batch_id": "b1", "count": 1, "date": "2026-09-01"}, "futuro"),
+    ):
+        with pytest.raises(ValueError, match=text):
+            logic.clean_harvest(bad, T, BATCHES)
+
+
+def test_harvest_stats_group_by_variety_and_compute_yield_per_plant():
+    hs = [
+        {"id": "1", "name": "Reaper", "species": "chinense", "date": "2026-08-01", "count": 10, "grams": 100},
+        {"id": "2", "name": "reaper", "species": "chinense", "date": "2026-08-08", "count": 6, "grams": 60},
+        {"id": "3", "name": "Jalapeño", "species": "annuum", "date": "2026-08-05", "count": 4, "grams": 0},
+    ]
+    st = logic.harvest_stats(hs, BATCHES)
+    assert st["total_count"] == 20 and st["total_grams"] == 160 and st["entries"] == 3
+    top = st["varieties"][0]
+    assert top["harvests"] == 2 and top["grams"] == 160 and top["plants"] == 4
+    assert top["grams_per_plant"] == 40.0 and top["last"] == "2026-08-08"
+    jal = st["varieties"][1]
+    assert jal["grams_per_plant"] is None and jal["count_per_plant"] == 2.0
+    assert [h["id"] for h in st["recent"]] == ["2", "3", "1"]
+    assert logic.harvest_stats([], [])["varieties"] == []
+
+
+# ---------------------------------------------------------------- archivio semi
+def test_clean_seed_pack_validates():
+    p = logic.clean_seed_pack({"name": " Reaper ", "species": "chinense", "year": "2025", "qty": "20",
+                               "source": "Semi Strani"}, T)
+    assert p["name"] == "Reaper" and p["year"] == 2025 and p["qty"] == 20 and p["source"] == "Semi Strani"
+    assert logic.clean_seed_pack({"name": "X"}, T)["year"] == 2026
+    for bad, text in (({}, "nome"), ({"name": "X", "year": 1800}, "anno"), ({"name": "X", "year": 2030}, "anno"),
+                      ({"name": "X", "qty": -3}, "quantità"), ({"name": "X", "qty": "abc"}, "quantità")):
+        with pytest.raises(ValueError, match=text):
+            logic.clean_seed_pack(bad, T)
+
+
+def test_seed_view_ages_and_flags():
+    base = {"name": "R", "species": "chinense", "qty": 10}
+    assert logic.seed_view({**base, "year": 2026}, T)["status"] == "fresh"
+    assert logic.seed_view({**base, "year": 2024}, T)["status"] == "fresh"
+    ok = logic.seed_view({**base, "year": 2023}, T)
+    assert ok["status"] == "ok" and ok["age_years"] == 3 and "qualche seme in più" in ok["status_text"]
+    assert logic.seed_view({**base, "year": 2022}, T)["status"] == "ok"
+    old = logic.seed_view({**base, "year": 2020}, T)
+    assert old["status"] == "old" and "germinazione" in old["status_text"]
+    low = logic.seed_view({**base, "year": 2026, "qty": 3}, T)
+    assert low["low"] and not low["empty"]
+    assert logic.seed_view({**base, "year": 2026, "qty": 0}, T)["empty"]
+
+
+# ---------------------------------------------------------------- foto
+def _jpeg_b64(n=10):
+    return base64.b64encode(b"\xff\xd8\xff" + b"\x00" * n).decode()
+
+
+def test_decode_jpeg_accepts_only_small_valid_jpegs():
+    assert logic.decode_jpeg(_jpeg_b64(), 1000).startswith(b"\xff\xd8\xff")
+    with pytest.raises(ValueError, match="mancante"):
+        logic.decode_jpeg("", 1000)
+    with pytest.raises(ValueError, match="mancante"):
+        logic.decode_jpeg(None, 1000)
+    with pytest.raises(ValueError, match="leggibile"):
+        logic.decode_jpeg("%%%not base64%%%", 1000)
+    with pytest.raises(ValueError, match="grande"):
+        logic.decode_jpeg(_jpeg_b64(2000), 1000)
+    with pytest.raises(ValueError, match="JPEG"):
+        logic.decode_jpeg(base64.b64encode(b"\x89PNG\r\n\x1a\n").decode(), 1000)
+
+
+def test_settings_saved_by_an_older_version_get_the_solar_defaults():
+    merged = logic.merge_settings(logic.DEFAULT_SETTINGS, {"greenhouse": {"auto": False, "hysteresis_c": 2.0}})
+    assert merged["greenhouse"]["hysteresis_c"] == 2.0 and merged["greenhouse"]["auto"] is False
+    assert merged["greenhouse"]["solar_min_w"] == 500.0 and merged["greenhouse"]["solar_boost"] is True
+    clean = logic.sanitize_settings({"greenhouse": {"solar_min_w": "700", "solar_invert": True, "solar_boost": "si", "solar_boost_air_c": -3}})
+    assert clean == {"greenhouse": {"solar_min_w": 700.0, "solar_invert": True}}

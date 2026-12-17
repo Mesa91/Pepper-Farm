@@ -1211,3 +1211,364 @@ async def test_old_trays_with_rows_and_cols_still_work(hass, freezer):
     await coordinator.async_sow({"tray_id": "old", "name": "Reaper", "cells": [[1, 2]]})
     saved = await coordinator.async_save_tray({"id": "old", "name": "Vecchia", "row_counts": [3, 4]})
     assert "rows" not in saved and saved["row_counts"] == [3, 4]
+
+
+# ============================================================ nuove funzioni 1.0.3
+import base64  # noqa: E402
+import os  # noqa: E402
+
+SOLAR_CFG = {**CONFIG, "heater": "switch.heater", "solar_surplus": "sensor.solar"}
+
+
+def jpeg_b64(n=20):
+    return base64.b64encode(b"\xff\xd8\xff" + b"\x01" * n).decode()
+
+
+# ---------------------------------------------------------------- fotovoltaico
+async def test_solar_surplus_raises_the_targets_and_back(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    _, coordinator = await setup(
+        hass, SOLAR_CFG, switch__heater="off", sensor__solar="100", sensor__sub_t="20")
+    await coordinator.async_save_batch(batch("seedling", "annuum"))
+    base = coordinator.data["demand"]["substrate_c"]
+    assert coordinator.data["greenhouse"]["solar"] == {"configured": True, "surplus_w": 100.0, "boost": False}
+
+    set_states(hass, sensor__solar="900")
+    await coordinator.async_refresh()
+    assert coordinator.data["greenhouse"]["solar"]["boost"] is True
+    assert coordinator.data["demand"]["substrate_c"] == base + 1.0
+    assert any(e["kind"] == "solar" and "surplus" in e["msg"] for e in coordinator.data["events"])
+
+    set_states(hass, sensor__solar="400")  # sotto la soglia ma sopra il 60 %: resta attivo
+    await coordinator.async_refresh()
+    assert coordinator.data["greenhouse"]["solar"]["boost"] is True
+
+    set_states(hass, sensor__solar="100")
+    await coordinator.async_refresh()
+    assert coordinator.data["greenhouse"]["solar"]["boost"] is False
+    assert coordinator.data["demand"]["substrate_c"] == base
+
+
+async def test_solar_boost_ignored_when_disabled_inverted_or_sensor_dead(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    _, coordinator = await setup(hass, SOLAR_CFG, switch__heater="off", sensor__solar="900")
+    await coordinator.async_save_batch(batch("seedling", "annuum"))
+    assert coordinator.data["greenhouse"]["solar"]["boost"] is True
+
+    set_states(hass, sensor__solar="unavailable")
+    await coordinator.async_refresh()
+    assert coordinator.data["greenhouse"]["solar"]["boost"] is False
+    assert coordinator.data["greenhouse"]["solar"]["surplus_w"] is None
+
+    set_states(hass, sensor__solar="-900")  # immette in rete con segno negativo
+    await coordinator.async_save_settings({"greenhouse": {"solar_invert": True}})
+    assert coordinator.data["greenhouse"]["solar"]["boost"] is True
+
+    await coordinator.async_save_settings({"greenhouse": {"solar_boost": False}})
+    assert coordinator.data["greenhouse"]["solar"]["boost"] is False
+
+
+async def test_solar_not_configured_by_default(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    _, coordinator = await setup(hass)
+    assert coordinator.data["greenhouse"]["solar"]["configured"] is False
+    assert coordinator.panel_state()["configured"]["solar"] is False
+
+
+# ---------------------------------------------------------------- storico
+async def test_series_is_sampled_every_five_minutes_and_served(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    _, coordinator = await setup(hass, switch__lamp="on")
+    first = len(coordinator._series)
+    assert first == 1
+    await coordinator.async_refresh()
+    assert len(coordinator._series) == first  # troppo presto per un altro campione
+    freezer.tick(timedelta(minutes=5))
+    set_states(hass, sensor__air_t="25.5")
+    await coordinator.async_refresh()
+    assert len(coordinator._series) == 2
+    assert coordinator._series[-1]["a"] == 25.5 and coordinator._series[-1]["f"] & 1  # lampada accesa
+    view = coordinator.series_state(24)
+    assert view["configured"]["air"] and not view["configured"]["solar"]
+    assert view["range"]["a"] == [24.0, 25.5]
+    assert len(view["a"]) == view["n"]
+
+
+async def test_series_survives_restart_and_old_points_expire(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    entry, coordinator = await setup(hass)
+    old = int(dt_util.now().timestamp()) - 20 * 86400
+    coordinator._series.insert(0, {"t": old, "a": 1.0, "h": None, "s": None, "v": None, "o": None, "w": None, "f": 0})
+    await coordinator.async_shutdown()
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    series = entry.runtime_data._series
+    assert series and all(p["t"] > old for p in series)
+
+
+async def test_series_websocket(hass, hass_ws_client):
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    await setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "pepper_farm/series", "hours": 168})
+    msg = await client.receive_json()
+    assert msg["success"] and msg["result"]["hours"] == 168 and msg["result"]["range"]["a"] == [24.0, 24.0]
+    await client.send_json({"id": 2, "type": "pepper_farm/series", "hours": 5000})
+    assert not (await client.receive_json())["success"]
+
+
+# ---------------------------------------------------------------- raccolto
+async def test_harvest_is_saved_edited_and_summed(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    _, coordinator = await setup(hass)
+    b = await coordinator.async_save_batch(batch("fruiting", "chinense", name="Reaper"))
+    h = await coordinator.async_save_harvest({"batch_id": b["id"], "count": 5, "grams": 40})
+    await coordinator.async_save_harvest({"batch_id": b["id"], "count": 3, "grams": 20, "date": "2026-01-10"})
+    stats = coordinator.panel_state()["harvest"]
+    assert stats["total_count"] == 8 and stats["total_grams"] == 60 and stats["varieties"][0]["plants"] == 4
+    assert stats["varieties"][0]["grams_per_plant"] == 15.0
+    # modifica di un raccolto esistente
+    await coordinator.async_save_harvest({"id": h["id"], "batch_id": b["id"], "count": 6, "grams": 50})
+    assert len(coordinator.stored["harvests"]) == 2 and coordinator.panel_state()["harvest"]["total_grams"] == 70
+    with pytest.raises(ServiceValidationError, match="quanti"):
+        await coordinator.async_save_harvest({"batch_id": b["id"]})
+    await coordinator.async_delete_harvest(h["id"])
+    assert len(coordinator.stored["harvests"]) == 1
+    with pytest.raises(ServiceValidationError, match="non trovato"):
+        await coordinator.async_delete_harvest("nope")
+    # il raccolto resta anche se il gruppo viene cancellato (nome salvato nel raccolto)
+    await coordinator.async_delete_batch(b["id"])
+    assert coordinator.panel_state()["harvest"]["varieties"][0]["name"] == "Reaper"
+
+
+async def test_harvest_survives_restart(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    entry, coordinator = await setup(hass)
+    await coordinator.async_save_harvest({"name": "Bhut", "count": 2, "grams": 9})
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.stored["harvests"][0]["name"] == "Bhut"
+
+
+# ---------------------------------------------------------------- semi
+async def test_seed_archive_flow_and_automatic_use(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    _, coordinator = await sowing_setup(hass)
+    pack = await coordinator.async_save_seed({"name": "Reaper", "species": "chinense", "year": 2020, "qty": 10})
+    views = coordinator.panel_state()["seeds"]
+    assert views[0]["status"] == "old" and views[0]["qty"] == 10
+    # l'ammollo toglie i semi usati dalla bustina
+    soak = await coordinator.async_save_soak({"name": "Reaper", "species": "chinense", "seeds": 4, "seed_id": pack["id"]})
+    assert coordinator.stored["seeds"][0]["qty"] == 6
+    # modificare l'ammollo non li toglie una seconda volta
+    await coordinator.async_save_soak({"id": soak["id"], "name": "Reaper", "species": "chinense", "seeds": 4, "seed_id": pack["id"]})
+    assert coordinator.stored["seeds"][0]["qty"] == 6
+    # la semina da un ammollo non scala di nuovo; la semina diretta sì
+    tray = await coordinator.async_save_tray({"name": "T", "rows": 2, "cols": 3})
+    await coordinator.async_sow({"tray_id": tray["id"], "soak_id": soak["id"], "cells": [[0, 0]], "seed_id": pack["id"]})
+    assert coordinator.stored["seeds"][0]["qty"] == 6
+    await coordinator.async_sow({"tray_id": tray["id"], "name": "Reaper", "species": "chinense",
+                                 "cells": [[1, 0], [1, 1]], "seed_id": pack["id"]})
+    assert coordinator.stored["seeds"][0]["qty"] == 4
+    await coordinator.async_use_seeds(pack["id"], 100)
+    assert coordinator.stored["seeds"][0]["qty"] == 0 and coordinator.panel_state()["seeds"][0]["empty"]
+    with pytest.raises(ServiceValidationError, match="non trovata"):
+        await coordinator.async_use_seeds("nope", 1)
+    with pytest.raises(ServiceValidationError, match="nome"):
+        await coordinator.async_save_seed({"year": 2025})
+    await coordinator.async_delete_seed(pack["id"])
+    assert coordinator.stored["seeds"] == []
+    with pytest.raises(ServiceValidationError, match="non trovata"):
+        await coordinator.async_delete_seed(pack["id"])
+
+
+async def test_seed_archive_websocket(hass, hass_ws_client):
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    await setup(hass)
+    client = await hass_ws_client(hass)
+
+    async def call(i, kind, **payload):
+        await client.send_json({"id": i, "type": f"pepper_farm/{kind}", **payload})
+        return await client.receive_json()
+
+    msg = await call(1, "seed_save", seed={"name": "Jalapeño", "species": "annuum", "year": 2025, "qty": 8})
+    assert msg["success"], msg
+    sid = msg["result"]["seeds"][0]["id"]
+    assert (await call(2, "seed_use", seed_id=sid, qty=3))["result"]["seeds"][0]["qty"] == 5
+    assert not (await call(3, "seed_use", seed_id=sid, qty=0))["success"]
+    assert (await call(4, "seed_delete", seed_id=sid))["result"]["seeds"] == []
+    msg = await call(5, "harvest_save", harvest={"name": "Jalapeño", "species": "annuum", "count": 4, "grams": 30})
+    assert msg["success"] and msg["result"]["harvest"]["total_grams"] == 30
+    hid = msg["result"]["harvest"]["recent"][0]["id"]
+    assert (await call(6, "harvest_delete", harvest_id=hid))["result"]["harvest"]["entries"] == 0
+
+
+# ---------------------------------------------------------------- foto
+async def test_photo_is_stored_listed_read_and_deleted(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    _, coordinator = await setup(hass)
+    b = await coordinator.async_save_batch(batch("seedling", "annuum"))
+    res = await coordinator.async_add_photo(b["id"], jpeg_b64(), jpeg_b64(5), "prima foto", False)
+    pid = res["photo"]["id"]
+    assert res["analysis_error"] is None and res["photo"]["analysis"] is None
+    directory = hass.config.path("pepper_farm_photos")
+    assert os.path.exists(os.path.join(directory, f"{pid}.jpg")) and os.path.exists(os.path.join(directory, f"{pid}_t.jpg"))
+    assert coordinator.photo_counts() == {b["id"]: 1} and coordinator.panel_state()["photo_counts"] == {b["id"]: 1}
+    thumbs = await coordinator.async_photo_images([pid, "ffffffffffff", "../etc/passwd"], True)
+    assert list(thumbs) == [pid] and base64.b64decode(thumbs[pid]).startswith(b"\xff\xd8\xff")
+    full = await coordinator.async_photo_images([pid], False)
+    assert len(base64.b64decode(full[pid])) > len(base64.b64decode(thumbs[pid]))
+    await coordinator.async_delete_photo(pid)
+    assert not os.path.exists(os.path.join(directory, f"{pid}.jpg"))
+    assert coordinator.photo_list(b["id"]) == []
+    with pytest.raises(ServiceValidationError, match="non trovata"):
+        await coordinator.async_delete_photo(pid)
+
+
+async def test_photo_rejects_bad_input(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    _, coordinator = await setup(hass)
+    b = await coordinator.async_save_batch(batch("seedling", "annuum"))
+    with pytest.raises(ServiceValidationError, match="non trovate"):
+        await coordinator.async_add_photo("nope", jpeg_b64(), jpeg_b64(), "", False)
+    with pytest.raises(ServiceValidationError, match="JPEG"):
+        await coordinator.async_add_photo(b["id"], base64.b64encode(b"GIF89a..").decode(), jpeg_b64(), "", False)
+    with pytest.raises(ServiceValidationError, match="leggibile"):
+        await coordinator.async_add_photo(b["id"], "!!", jpeg_b64(), "", False)
+    assert coordinator.stored["photos"] == []
+
+
+async def test_photo_limit_per_group(hass, freezer, monkeypatch):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    from custom_components.pepper_farm import coordinator as module
+
+    monkeypatch.setattr(module, "PHOTOS_PER_BATCH", 2)
+    _, coordinator = await setup(hass)
+    b = await coordinator.async_save_batch(batch("seedling", "annuum"))
+    for _ in range(2):
+        await coordinator.async_add_photo(b["id"], jpeg_b64(), jpeg_b64(), "", False)
+    with pytest.raises(ServiceValidationError, match="già 2 foto"):
+        await coordinator.async_add_photo(b["id"], jpeg_b64(), jpeg_b64(), "", False)
+
+
+async def test_photo_analysis_with_gemini_uses_previous_analysis(hass, aioclient_mock, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    aioclient_mock.post(GEMINI_URL, json={"candidates": [{"content": {"parts": [{"text": "Foglie sane."}]}}]})
+    _, coordinator = await setup(hass)
+    b = await coordinator.async_save_batch(batch("seedling", "annuum"))
+    first = await coordinator.async_add_photo(b["id"], jpeg_b64(), jpeg_b64(), "", True)
+    assert first["photo"]["analysis"] == "Foglie sane."
+    body = aioclient_mock.mock_calls[0][2]
+    assert body["contents"][0]["parts"][1]["inline_data"]["mime_type"] == "image/jpeg"
+    assert "Piantina" in body["contents"][0]["parts"][0]["text"]
+    freezer.tick(timedelta(days=3))
+    await coordinator.async_add_photo(b["id"], jpeg_b64(), jpeg_b64(), "", True)
+    prompt = aioclient_mock.mock_calls[1][2]["contents"][0]["parts"][0]["text"]
+    assert "Foglie sane." in prompt and "migliorata o peggiorata" in prompt
+
+
+async def test_photo_is_kept_when_gemini_fails_and_can_be_analysed_later(hass, aioclient_mock, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    aioclient_mock.post(GEMINI_URL, status=429, json={"error": {"message": "quota"}})
+    _, coordinator = await setup(hass)
+    b = await coordinator.async_save_batch(batch("seedling", "annuum"))
+    res = await coordinator.async_add_photo(b["id"], jpeg_b64(), jpeg_b64(), "", True)
+    assert "Quota" in res["analysis_error"] and len(coordinator.stored["photos"]) == 1
+    assert coordinator.stored["photos"][0]["analysis"] is None
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(GEMINI_URL, json={"candidates": [{"content": {"parts": [{"text": "Tutto bene."}]}}]})
+    rec = await coordinator.async_analyze_photo(res["photo"]["id"])
+    assert rec["analysis"] == "Tutto bene."
+    with pytest.raises(ServiceValidationError, match="non trovata"):
+        await coordinator.async_analyze_photo("nope")
+
+
+async def test_photos_are_removed_with_their_group(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    _, coordinator = await setup(hass)
+    b = await coordinator.async_save_batch(batch("seedling", "annuum"))
+    res = await coordinator.async_add_photo(b["id"], jpeg_b64(), jpeg_b64(), "", False)
+    pid = res["photo"]["id"]
+    await coordinator.async_delete_batch(b["id"])
+    assert coordinator.stored["photos"] == []
+    assert not os.path.exists(os.path.join(hass.config.path("pepper_farm_photos"), f"{pid}.jpg"))
+
+
+async def test_photo_websocket_flow(hass, hass_ws_client, aioclient_mock):
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    aioclient_mock.post(GEMINI_URL, status=403, json={"error": {"message": "no"}})
+    _, coordinator = await setup(hass)
+    b = await coordinator.async_save_batch(batch("seedling", "annuum"))
+    client = await hass_ws_client(hass)
+
+    async def call(i, kind, **payload):
+        await client.send_json({"id": i, "type": f"pepper_farm/{kind}", **payload})
+        return await client.receive_json()
+
+    msg = await call(1, "photo_add", batch_id=b["id"], image=jpeg_b64(), thumb=jpeg_b64(), note="ciao", analyze=True)
+    assert msg["success"], msg
+    assert msg["result"]["analysis_error"] and len(msg["result"]["photos"]) == 1
+    pid = msg["result"]["photos"][0]["id"]
+    assert msg["result"]["photos"][0]["note"] == "ciao"
+    msg = await call(2, "photo_list", batch_id=b["id"])
+    assert msg["result"]["photos"][0]["id"] == pid
+    msg = await call(3, "photo_images", ids=[pid])
+    assert pid in msg["result"]["images"]
+    msg = await call(4, "photo_images", ids=[pid], thumb=False)
+    assert pid in msg["result"]["images"]
+    msg = await call(5, "photo_analyze", photo_id=pid)
+    assert not msg["success"] and msg["error"]["code"] == "gemini_error"
+    msg = await call(6, "photo_delete", photo_id=pid, batch_id=b["id"])
+    assert msg["success"] and msg["result"]["photos"] == [] and msg["result"]["state"]["photo_counts"] == {}
+    msg = await call(7, "photo_add", batch_id=b["id"], image="xx", thumb="yy")
+    assert not msg["success"] and msg["error"]["code"] == "failed"
+
+
+async def test_options_flow_saves_the_solar_sensor(hass, freezer):
+    freezer.move_to(NOON_JAN)
+    async_mock_service(hass, "homeassistant", "turn_on")
+    async_mock_service(hass, "homeassistant", "turn_off")
+    entry, coordinator = await setup(hass, sensor__solar="800")
+    assert coordinator.data["greenhouse"]["solar"]["configured"] is False
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"lamp": "switch.lamp", "mats": "switch.mats", "air_temp": "sensor.air_t",
+                            "substrate_temp": "sensor.sub_t", "solar_surplus": "sensor.solar"})
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"valve": "switch.valve"})
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"gemini_model": "gemini-flash-latest"})
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert entry.options["solar_surplus"] == "sensor.solar"
+    assert entry.runtime_data.config["solar_surplus"] == "sensor.solar"

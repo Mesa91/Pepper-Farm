@@ -15,13 +15,15 @@
           "soil_indoor": "Umidità del substrato",
           "humidifier": "Umidificatore (presa o interruttore)",
           "heater": "Riscaldatore dell'aria (presa o interruttore)",
-          "heater_power": "Consumo del riscaldatore"
+          "heater_power": "Consumo del riscaldatore",
+          "solar_surplus": "Surplus del fotovoltaico (W)"
         },
         "data_description": {
           "substrate_temp": "Consigliata: con la sonda nel substrato il termostato è molto più preciso.",
           "lamp_power": "Serve per avvisarti se la lampada è accesa ma non consuma.",
           "heater": "Meglio un termoventilatore ceramico con manopola meccanica: il suo termostato resta come paracadute.",
-          "heater_power": "Facoltativo: avvisa se è acceso ma non consuma, o se è spento ma consuma (relè incollato)."
+          "heater_power": "Facoltativo: avvisa se è acceso ma non consuma, o se è spento ma consuma (relè incollato).",
+          "solar_surplus": "Potenza che immetti in rete o che avanza (W). Con il surplus la serra si scalda un po' di più. Se il sensore dà valori negativi quando immetti, spunta l'opzione nelle impostazioni della serra."
         }
       },
       "garden": {
@@ -71,13 +73,15 @@
           "soil_indoor": "Umidità del substrato",
           "humidifier": "Umidificatore (presa o interruttore)",
           "heater": "Riscaldatore dell'aria (presa o interruttore)",
-          "heater_power": "Consumo del riscaldatore"
+          "heater_power": "Consumo del riscaldatore",
+          "solar_surplus": "Surplus del fotovoltaico (W)"
         },
         "data_description": {
           "substrate_temp": "Consigliata: con la sonda nel substrato il termostato è molto più preciso.",
           "lamp_power": "Serve per avvisarti se la lampada è accesa ma non consuma.",
           "heater": "Meglio un termoventilatore ceramico con manopola meccanica: il suo termostato resta come paracadute.",
-          "heater_power": "Facoltativo: avvisa se è acceso ma non consuma, o se è spento ma consuma (relè incollato)."
+          "heater_power": "Facoltativo: avvisa se è acceso ma non consuma, o se è spento ma consuma (relè incollato).",
+          "solar_surplus": "Potenza che immetti in rete o che avanza (W). Con il surplus la serra si scalda un po' di più. Se il sensore dà valori negativi quando immetti, spunta l'opzione nelle impostazioni della serra."
         }
       },
       "garden": {

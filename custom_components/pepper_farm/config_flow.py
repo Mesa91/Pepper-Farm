@@ -31,6 +31,7 @@ from .const import (
     CONF_RAIN_24H,
     CONF_SOIL_INDOOR,
     CONF_SOIL_OUTDOOR,
+    CONF_SOLAR,
     CONF_SUBSTRATE_TEMP,
     CONF_VALVE,
     CONF_WEATHER,
@@ -66,6 +67,7 @@ def _greenhouse_schema() -> vol.Schema:
         vol.Optional(CONF_HUMIDIFIER): _entity(HUMIDIFIABLE),
         vol.Optional(CONF_HEATER): _entity(SWITCHABLE),
         vol.Optional(CONF_HEATER_POWER): _entity("sensor", device_class="power"),
+        vol.Optional(CONF_SOLAR): _entity("sensor", device_class="power"),
     })
 
 

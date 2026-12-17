@@ -9,6 +9,12 @@ App per **Home Assistant** che gestisce i peperoncini dal seme al raccolto:
 - **Concimazione**: promemoria settimanali per le piante in vaso (più rari per quelle in terra), con il tocco «Concimato oggi» per segnare l'ultima volta.
 - **Vaso e indurimento**: il vaso consigliato per stadio e specie, con avviso se quello in uso è troppo piccolo; la regola dei 4 giorni d'ombra per abituare le piantine al sole.
 - **Consulente Gemini** (piano gratuito): risponde alle domande conoscendo le tue piante e le misure della serra, anche da una foto.
+- **Grafici della serra**: temperatura, umidità e VPD delle ultime 24 ore o dei 7 giorni, con la fascia giusta per lo stadio e le strisce di quando lampada, tappetini, umidificatore e riscaldatore erano accesi.
+- **Raccolto e rese**: registri pezzi e peso di ogni raccolto e vedi totali, rese per varietà e grammi per pianta.
+- **Foto delle piante**: un diario fotografico per ogni gruppo, con analisi facoltativa di Gemini che confronta anche con la foto precedente.
+- **Fotovoltaico**: quando c'è energia che avanza, la serra si scalda un po' di più (sempre sotto i limiti di sicurezza).
+- **Etichette QR**: stampi un QR per ogni gruppo di piante; inquadrandolo col telefono si apre quel gruppo con le azioni rapide.
+- **Archivio semi**: le bustine con anno e quantità, con l'avviso sui semi vecchi; l'ammollo e la semina scalano i semi usati.
 
 I valori di partenza vengono dalle guide di coltivazione di Semi Strani (Carlo Martini): temperature, umidità, concimazione, vaso e indurimento. Sono tutti modificabili.
 
@@ -31,7 +37,7 @@ Il numero di versione è quello classico `1.0.x` (non il codice del commit).
 | Funzione | Entità da indicare |
 | --- | --- |
 | Serra | `switch` lampada, `switch` tappetini, `switch` umidificatore, `switch` riscaldatore dell'aria, sensore temperatura aria, sensore umidità aria, sensore temperatura substrato (tutti facoltativi, ma senza non c'è controllo) |
-| Serra (extra) | sensori di potenza di lampada, tappetini e riscaldatore (rilevano un relè incollato o un carico spento), umidità substrato |
+| Serra (extra) | sensori di potenza di lampada, tappetini e riscaldatore (rilevano un relè incollato o un carico spento), umidità substrato, surplus del fotovoltaico |
 | Giardino | `switch` valvola, sensore umidità terreno, temperatura esterna, pioggia 24 h, entità `weather` per le previsioni |
 | Avvisi | uno o più servizi `notify.mobile_app_…` o il gruppo famiglia |
 | Consulente | chiave API gratuita di Google AI Studio |
@@ -87,6 +93,16 @@ In germinazione il substrato punta a **22–23 °C costanti** (22 per annuum e b
 
 Se il terreno è molto secco irriga comunque. Se fa molto caldo aggiunge un ciclo extra la sera. Ogni decisione resta nello storico.
 
+**Fotovoltaico.** Se indichi un sensore con la potenza che avanza (per esempio quella immessa in rete), quando supera la soglia (500 W di partenza) gli obiettivi di tappetini e riscaldatore salgono di 1–1,5 °C: è calore "gratis" accumulato nel substrato. Il boost si spegne quando il surplus scende sotto il 60% della soglia, e non supera mai i limiti di sicurezza (massimo del substrato, massimo dell'aria, massimo dello stadio). Se il sensore dà valori negativi quando immetti, spunta *Il sensore è negativo quando immetto in rete* nelle impostazioni della serra. Con le batterie di accumulo la potenza immessa in rete compare di solito solo quando sono piene: scegli il sensore che ti dice davvero quanta energia avanza.
+
+**Grafici.** Un punto ogni 5 minuti, conservati 8 giorni (non servono sensori in più: Pepper Farm legge quelli che hai già indicato). La fascia verde è l'intervallo giusto per lo stadio più giovane presente.
+
+**Foto.** Le foto stanno nella cartella `pepper_farm_photos` di Home Assistant (una versione grande al massimo 1280 pixel e una miniatura), fino a 60 per gruppo. Con l'analisi attiva la foto viene mandata a Gemini insieme alle misure della serra; l'analisi è un consiglio, non una diagnosi. Eliminando un gruppo si eliminano anche le sue foto.
+
+**Etichette QR.** Il codice contiene l'indirizzo con cui apri Home Assistant (per esempio `http://homeassistant.local:8123/pepper-farm?g=…`): puoi cambiarlo nella finestra dell'etichetta, così funziona anche dal telefono. Il telefono deve poter raggiungere quell'indirizzo, e se non hai già fatto l'accesso Home Assistant te lo chiede prima di aprire il gruppo. Il pannello è solo per gli amministratori.
+
+**Archivio semi.** I semi di uno o due anni germinano come nuovi; da tre a quattro anni vanno ancora bene ma conviene seminarne qualcuno in più; da cinque anni in su conviene una prova di germinazione prima di contarci. Quando fai un ammollo (o una semina senza ammollo) puoi scegliere la bustina: i semi usati vengono tolti da soli.
+
 **Calendario.** Una volta al giorno (ora a scelta) manda i promemoria in scadenza. Controlla anche il meteo per dirti quando è il momento giusto di trapiantare (minime sopra soglia per alcuni giorni) e avvisa se le piante in giardino rischiano il freddo.
 
 ---
@@ -140,6 +156,6 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-I test sono 123: la logica pura (VPD, termostato, umidificatore, riscaldatore, concimazione, vaso, indurimento, finestra della lampada, decisione di irrigazione, calendario, ammollo e vaschette) e l'integrazione completa su Home Assistant (configurazione, sicurezze, notifiche, pannello e scheda via websocket).
+I test sono 156: la logica pura (VPD, termostato, umidificatore, riscaldatore, concimazione, vaso, indurimento, finestra della lampada, decisione di irrigazione, calendario, ammollo e vaschette, fotovoltaico, storico, raccolti, semi e foto) e l'integrazione completa su Home Assistant (configurazione, sicurezze, notifiche, pannello e scheda via websocket).
 
 Le centraline ESPHome sono verificate come configurazione (`esphome config`); la compilazione e la prova sul campo vanno fatte con la tua scheda.

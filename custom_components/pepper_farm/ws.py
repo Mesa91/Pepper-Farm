@@ -187,10 +187,86 @@ async def ws_cell_set(hass, coordinator, msg):
     return coordinator.panel_state()
 
 
+@_command("series", {vol.Optional("hours", default=24): vol.All(vol.Coerce(float), vol.Range(min=1, max=192))})
+async def ws_series(hass, coordinator, msg):
+    return coordinator.series_state(msg["hours"])
+
+
+@_command("harvest_save", {vol.Required("harvest"): dict})
+async def ws_harvest_save(hass, coordinator, msg):
+    await coordinator.async_save_harvest(msg["harvest"])
+    return coordinator.panel_state()
+
+
+@_command("harvest_delete", {vol.Required("harvest_id"): str})
+async def ws_harvest_delete(hass, coordinator, msg):
+    await coordinator.async_delete_harvest(msg["harvest_id"])
+    return coordinator.panel_state()
+
+
+@_command("seed_save", {vol.Required("seed"): dict})
+async def ws_seed_save(hass, coordinator, msg):
+    await coordinator.async_save_seed(msg["seed"])
+    return coordinator.panel_state()
+
+
+@_command("seed_delete", {vol.Required("seed_id"): str})
+async def ws_seed_delete(hass, coordinator, msg):
+    await coordinator.async_delete_seed(msg["seed_id"])
+    return coordinator.panel_state()
+
+
+@_command("seed_use", {vol.Required("seed_id"): str, vol.Required("qty"): vol.All(int, vol.Range(min=1, max=1000))})
+async def ws_seed_use(hass, coordinator, msg):
+    await coordinator.async_use_seeds(msg["seed_id"], msg["qty"])
+    return coordinator.panel_state()
+
+
+@_command("photo_list", {vol.Required("batch_id"): str})
+async def ws_photo_list(hass, coordinator, msg):
+    return {"photos": coordinator.photo_list(msg["batch_id"])}
+
+
+@_command("photo_images", {vol.Required("ids"): [str], vol.Optional("thumb", default=True): bool})
+async def ws_photo_images(hass, coordinator, msg):
+    return {"images": await coordinator.async_photo_images(msg["ids"], msg["thumb"])}
+
+
+@_command(
+    "photo_add",
+    {
+        vol.Required("batch_id"): str,
+        vol.Required("image"): str,
+        vol.Required("thumb"): str,
+        vol.Optional("note", default=""): str,
+        vol.Optional("analyze", default=False): bool,
+    },
+)
+async def ws_photo_add(hass, coordinator, msg):
+    result = await coordinator.async_add_photo(
+        msg["batch_id"], msg["image"], msg["thumb"], msg["note"], msg["analyze"]
+    )
+    return {**result, "photos": coordinator.photo_list(msg["batch_id"])}
+
+
+@_command("photo_analyze", {vol.Required("photo_id"): str})
+async def ws_photo_analyze(hass, coordinator, msg):
+    record = await coordinator.async_analyze_photo(msg["photo_id"])
+    return {"photos": coordinator.photo_list(record["batch_id"])}
+
+
+@_command("photo_delete", {vol.Required("photo_id"): str, vol.Required("batch_id"): str})
+async def ws_photo_delete(hass, coordinator, msg):
+    await coordinator.async_delete_photo(msg["photo_id"])
+    return {"photos": coordinator.photo_list(msg["batch_id"]), "state": coordinator.panel_state()}
+
+
 COMMANDS = (
     ws_state, ws_summary, ws_batch_fed, ws_batch_save, ws_batch_delete, ws_batch_stage, ws_settings_save,
     ws_water, ws_ask, ws_chat_clear, ws_variety,
     ws_soak_save, ws_soak_delete, ws_tray_save, ws_tray_move, ws_tray_delete, ws_sow, ws_cell_set,
+    ws_series, ws_harvest_save, ws_harvest_delete, ws_seed_save, ws_seed_delete, ws_seed_use,
+    ws_photo_list, ws_photo_images, ws_photo_add, ws_photo_analyze, ws_photo_delete,
 )
 
 

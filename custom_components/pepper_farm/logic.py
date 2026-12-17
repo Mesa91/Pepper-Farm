@@ -123,6 +123,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "heater_min_cycle_min": 3,
         "heater_stale_min": 10,
         "heater_min_power_w": 20.0,
+        # Fotovoltaico: con il surplus la serra si scalda un po' di più (accumulo di calore gratis).
+        "solar_boost": True,
+        "solar_min_w": 500.0,
+        "solar_boost_air_c": 1.5,
+        "solar_boost_substrate_c": 1.0,
+        "solar_invert": False,  # True se il sensore dà valori negativi quando immette in rete
+        "solar_stale_min": 15,
     },
     "fertilizer": {
         "enabled": True,
@@ -1015,3 +1022,309 @@ def clean_cells(row_counts: list[int], occupied: set[str], cells: Any) -> list[s
         if key not in keys:
             keys.append(key)
     return keys
+
+
+# --------------------------------------------------------------------------
+# Fotovoltaico: più calore quando c'è surplus
+# --------------------------------------------------------------------------
+SOLAR_OFF_RATIO = 0.6  # il boost si spegne quando il surplus scende sotto il 60% della soglia
+
+
+def solar_surplus(value_w: float | None, fresh: bool, invert: bool) -> float | None:
+    """Surplus in watt (positivo = energia in eccesso); None se il sensore manca o è fermo."""
+    if value_w is None or not fresh:
+        return None
+    return -float(value_w) if invert else float(value_w)
+
+
+def solar_active(surplus_w: float | None, min_w: float, currently_active: bool) -> bool:
+    """Isteresi sul surplus: si accende sopra la soglia, si spegne sotto il 60% della soglia."""
+    if surplus_w is None or surplus_w <= 0:
+        return False
+    threshold = float(min_w) * (SOLAR_OFF_RATIO if currently_active else 1.0)
+    return surplus_w >= threshold
+
+
+def apply_solar_boost(
+    demand: dict[str, Any], greenhouse: dict[str, Any], active: bool
+) -> dict[str, Any]:
+    """Alza gli obiettivi di temperatura quando c'è surplus, senza mai toccare i limiti di sicurezza.
+
+    Il boost non supera il limite massimo (meno l'isteresi) né il massimo dell'aria dello stadio.
+    """
+    out = dict(demand)
+    out["solar_boost"] = False
+    if not active or not demand.get("active"):
+        return out
+    air_boost = float(greenhouse.get("solar_boost_air_c") or 0)
+    sub_boost = float(greenhouse.get("solar_boost_substrate_c") or 0)
+    profile = demand.get("profile") or {}
+    air_cap = min(
+        float(greenhouse["heater_hard_max_c"]) - float(greenhouse["heater_hysteresis_c"]),
+        float(profile.get("air_max", 99.0)) - 1.0,
+    )
+    sub_cap = (
+        float(greenhouse["substrate_hard_max_c"]) - float(greenhouse["hysteresis_c"]) - 0.5
+    )
+    changed = False
+    for key, boost, cap in (
+        ("substrate_c", sub_boost, sub_cap),
+        ("air_heat_c", air_boost, air_cap),
+        ("heater_c", air_boost, air_cap),
+    ):
+        target = demand.get(key)
+        if target is None or boost <= 0:
+            continue
+        boosted = round(max(float(target), min(float(target) + boost, cap)), 1)
+        if boosted > float(target):
+            out[key] = boosted
+            changed = True
+    out["solar_boost"] = changed
+    return out
+
+
+# --------------------------------------------------------------------------
+# Storico della serra (campioni ogni 5 minuti, grafici a 24 ore e 7 giorni)
+# --------------------------------------------------------------------------
+SERIES_STEP_S = 300
+SERIES_KEEP_DAYS = 8
+SERIES_FLAGS = {"lamp": 1, "mats": 2, "humid": 4, "heater": 8}
+SERIES_VALUES = ("a", "h", "s", "v", "o", "w")  # aria, umidità, substrato, VPD, esterna, surplus
+
+
+def _num_or_none(value: Any, digits: int = 1) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(number, digits) if math.isfinite(number) else None
+
+
+def series_point(
+    ts: float, values: dict[str, Any], flags: dict[str, bool | None]
+) -> dict[str, Any]:
+    """Un campione: istante, misure (None se non valide) e maschera dei carichi accesi."""
+    point: dict[str, Any] = {"t": int(ts)}
+    for key in SERIES_VALUES:
+        point[key] = _num_or_none(values.get(key), 2 if key == "v" else 1)
+    point["f"] = sum(bit for key, bit in SERIES_FLAGS.items() if flags.get(key))
+    return point
+
+
+def series_prune(points: list[dict[str, Any]], now_ts: float, keep_days: int = SERIES_KEEP_DAYS) -> list[dict[str, Any]]:
+    limit = int(now_ts) - keep_days * 86400
+    return [p for p in points if isinstance(p, dict) and isinstance(p.get("t"), int) and p["t"] >= limit]
+
+
+def series_view(
+    points: list[dict[str, Any]], now_ts: float, hours: float, max_points: int = 240
+) -> dict[str, Any]:
+    """Serie ridotta a una media per fascia di tempo, pronta da disegnare."""
+    hours = max(1.0, min(float(hours), SERIES_KEEP_DAYS * 24))
+    span = int(hours * 3600)
+    step = max(SERIES_STEP_S, int(math.ceil(span / max_points / SERIES_STEP_S)) * SERIES_STEP_S)
+    since = int(now_ts) - span
+    n = span // step + 1
+    sums = {k: [0.0] * n for k in SERIES_VALUES}
+    counts = {k: [0] * n for k in SERIES_VALUES}
+    flag_on = {k: [0] * n for k in SERIES_FLAGS}
+    total = [0] * n
+    extremes: dict[str, list[float]] = {}
+    for p in points:
+        t = p.get("t")
+        if not isinstance(t, int) or t < since or t > int(now_ts) + step:
+            continue
+        i = min(n - 1, (t - since) // step)
+        total[i] += 1
+        mask = int(p.get("f") or 0)
+        for name, bit in SERIES_FLAGS.items():
+            if mask & bit:
+                flag_on[name][i] += 1
+        for key in SERIES_VALUES:
+            value = p.get(key)
+            if value is None:
+                continue
+            sums[key][i] += value
+            counts[key][i] += 1
+            lo_hi = extremes.setdefault(key, [value, value])
+            lo_hi[0] = min(lo_hi[0], value)
+            lo_hi[1] = max(lo_hi[1], value)
+    out: dict[str, Any] = {"since": since, "step": step, "hours": hours, "n": n}
+    for key in SERIES_VALUES:
+        digits = 2 if key == "v" else 1
+        out[key] = [
+            round(sums[key][i] / counts[key][i], digits) if counts[key][i] else None for i in range(n)
+        ]
+    out["flags"] = {
+        name: [round(flag_on[name][i] / total[i], 2) if total[i] else None for i in range(n)]
+        for name in SERIES_FLAGS
+    }
+    out["range"] = {k: [round(v[0], 2), round(v[1], 2)] for k, v in extremes.items()}
+    return out
+
+
+# --------------------------------------------------------------------------
+# Raccolto e rese
+# --------------------------------------------------------------------------
+HARVEST_MAX_COUNT = 5000
+HARVEST_MAX_GRAMS = 50000.0
+
+
+def clean_harvest(
+    payload: dict[str, Any], today: date, batches: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Valida un raccolto arrivato dal pannello; solleva ValueError con un testo leggibile."""
+    batch = next((b for b in batches if b.get("id") == payload.get("batch_id")), None)
+    name = str(payload.get("name") or "").strip()[:60]
+    species = payload.get("species") if payload.get("species") in SPECIES else None
+    if batch is not None:
+        name = str(batch.get("name") or name)[:60]
+        species = batch.get("species") if batch.get("species") in SPECIES else species
+    if not name:
+        raise ValueError("Scegli le piante o scrivi la varietà")
+    try:
+        count = int(float(payload.get("count") or 0))
+    except (TypeError, ValueError):
+        raise ValueError("Il numero di peperoncini non è valido") from None
+    try:
+        grams = float(payload.get("grams") or 0)
+    except (TypeError, ValueError):
+        raise ValueError("Il peso non è valido") from None
+    if not math.isfinite(grams) or count < 0 or grams < 0:
+        raise ValueError("Numero e peso non possono essere negativi")
+    if count > HARVEST_MAX_COUNT or grams > HARVEST_MAX_GRAMS:
+        raise ValueError("Numero o peso troppo grandi")
+    if count == 0 and grams == 0:
+        raise ValueError("Scrivi quanti peperoncini o quanto pesano")
+    day = to_date(payload.get("date")) or today
+    if day > today:
+        raise ValueError("Il raccolto non può essere nel futuro")
+    return {
+        "batch_id": batch.get("id") if batch else None,
+        "name": name,
+        "species": species or DEFAULT_SPECIES,
+        "date": day.isoformat(),
+        "count": count,
+        "grams": round(grams, 1),
+        "note": str(payload.get("note") or "").strip()[:200],
+    }
+
+
+def harvest_stats(
+    harvests: list[dict[str, Any]], batches: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Totali e resa per varietà (si raggruppa per nome, senza badare alle maiuscole)."""
+    plants: dict[str, int] = {}
+    for b in batches:
+        key = str(b.get("name") or "").strip().lower()
+        if key:
+            plants[key] = plants.get(key, 0) + int(b.get("qty") or 0)
+    groups: dict[str, dict[str, Any]] = {}
+    for h in harvests:
+        key = str(h.get("name") or "").strip().lower()
+        g = groups.setdefault(key, {
+            "name": h.get("name"), "species": h.get("species"), "harvests": 0,
+            "count": 0, "grams": 0.0, "last": None,
+        })
+        g["harvests"] += 1
+        g["count"] += int(h.get("count") or 0)
+        g["grams"] += float(h.get("grams") or 0)
+        if g["last"] is None or str(h.get("date")) > g["last"]:
+            g["last"] = h.get("date")
+    varieties = []
+    for key, g in groups.items():
+        n_plants = plants.get(key, 0)
+        varieties.append({
+            **g,
+            "species_label": species_info(g["species"])["label"],
+            "grams": round(g["grams"], 1),
+            "plants": n_plants,
+            "grams_per_plant": round(g["grams"] / n_plants, 1) if n_plants and g["grams"] else None,
+            "count_per_plant": round(g["count"] / n_plants, 1) if n_plants and g["count"] else None,
+        })
+    varieties.sort(key=lambda v: (v["grams"], v["count"]), reverse=True)
+    ordered = sorted(harvests, key=lambda h: (str(h.get("date")), str(h.get("id"))), reverse=True)
+    return {
+        "total_count": sum(int(h.get("count") or 0) for h in harvests),
+        "total_grams": round(sum(float(h.get("grams") or 0) for h in harvests), 1),
+        "entries": len(harvests),
+        "varieties": varieties,
+        "recent": ordered[:15],
+    }
+
+
+# --------------------------------------------------------------------------
+# Archivio semi
+# --------------------------------------------------------------------------
+SEED_FRESH_YEARS = 2   # fino a 2 anni i semi germinano come nuovi
+SEED_OK_YEARS = 4      # fino a 4 anni vanno ancora bene, con qualche seme in più
+SEED_LOW_QTY = 5
+SEED_MAX_QTY = 100000
+
+
+def clean_seed_pack(payload: dict[str, Any], today: date) -> dict[str, Any]:
+    name = str(payload.get("name") or "").strip()[:60]
+    if not name:
+        raise ValueError("Scrivi il nome della varietà")
+    species = payload.get("species") if payload.get("species") in SPECIES else DEFAULT_SPECIES
+    try:
+        year = int(float(payload.get("year") or today.year))
+    except (TypeError, ValueError):
+        raise ValueError("L'anno non è valido") from None
+    if year < 1990 or year > today.year:
+        raise ValueError("L'anno dei semi non è valido")
+    try:
+        qty = int(float(payload.get("qty") if payload.get("qty") not in (None, "") else 0))
+    except (TypeError, ValueError):
+        raise ValueError("La quantità non è valida") from None
+    if qty < 0 or qty > SEED_MAX_QTY:
+        raise ValueError("La quantità non è valida")
+    return {
+        "name": name, "species": species, "year": year, "qty": qty,
+        "source": str(payload.get("source") or "").strip()[:60],
+        "note": str(payload.get("note") or "").strip()[:200],
+    }
+
+
+def seed_view(pack: dict[str, Any], today: date) -> dict[str, Any]:
+    """La bustina con età e affidabilità dei semi."""
+    view = dict(pack)
+    age = max(0, today.year - int(pack.get("year") or today.year))
+    if age <= SEED_FRESH_YEARS:
+        status, text = "fresh", "Semi freschi"
+    elif age <= SEED_OK_YEARS:
+        status, text = "ok", "Ancora buoni: semina qualche seme in più"
+    else:
+        status, text = "old", "Vecchi: fai prima una prova di germinazione"
+    qty = int(pack.get("qty") or 0)
+    view.update({
+        "age_years": age, "status": status, "status_text": text,
+        "low": qty <= SEED_LOW_QTY, "empty": qty <= 0,
+        "species_label": species_info(pack.get("species"))["label"],
+    })
+    return view
+
+
+# --------------------------------------------------------------------------
+# Foto delle piante
+# --------------------------------------------------------------------------
+PHOTO_MAX_BYTES = 1_500_000
+THUMB_MAX_BYTES = 120_000
+
+
+def decode_jpeg(data_b64: Any, max_bytes: int) -> bytes:
+    """Decodifica una foto JPEG in base64 (il pannello la ricomprime sempre in JPEG)."""
+    import base64
+    import binascii
+
+    if not isinstance(data_b64, str) or not data_b64:
+        raise ValueError("Foto mancante")
+    try:
+        data = base64.b64decode(data_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("La foto non è leggibile") from None
+    if len(data) > max_bytes:
+        raise ValueError("La foto è troppo grande")
+    if not data.startswith(b"\xff\xd8\xff"):
+        raise ValueError("La foto deve essere in formato JPEG")
+    return data

@@ -1,7 +1,10 @@
 """Motore di Pepper Farm: legge i sensori, decide e comanda serra e irrigazione."""
 from __future__ import annotations
 
+import base64
 import logging
+import os
+import re
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -37,13 +40,20 @@ from .const import (
     CONF_RAIN_24H,
     CONF_SOIL_INDOOR,
     CONF_SOIL_OUTDOOR,
+    CONF_SOLAR,
     CONF_SUBSTRATE_TEMP,
     CONF_VALVE,
     CONF_WEATHER,
     DEFAULT_GEMINI_MODEL,
     DOMAIN,
     EVENTS_KEPT,
+    HARVESTS_KEPT,
     HISTORY_KEPT,
+    PHOTO_DIR,
+    PHOTOS_PER_BATCH,
+    PHOTOS_TOTAL,
+    SEEDS_KEPT,
+    SERIES_STORAGE_KEY,
     STAGE_LABELS,
     STORAGE_KEY,
     STORAGE_VERSION,
@@ -51,11 +61,13 @@ from .const import (
     UPDATE_SECONDS,
 )
 from .gemini import (
+    GeminiError,
     VARIETY_PROMPT,
     async_generate,
     build_context,
     build_prompt,
     parse_variety,
+    photo_prompt,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -85,6 +97,9 @@ def _empty_store() -> dict[str, Any]:
         "history": [],
         "events": [],
         "chat": [],
+        "harvests": [],
+        "seeds": [],
+        "photos": [],
         "state": {
             "last_wet_date": None,
             "calendar_day": None,
@@ -131,6 +146,39 @@ def _normalize_forecast(items: list[dict[str, Any]] | None) -> list[dict[str, An
     return sorted(out, key=lambda f: f["date"])
 
 
+_PHOTO_ID = re.compile(r"^[0-9a-f]{12}$")
+
+
+def _write_photo_files(directory: str, pid: str, full: bytes, thumb: bytes) -> None:
+    os.makedirs(directory, exist_ok=True)
+    for suffix, data in (("", full), ("_t", thumb)):
+        with open(os.path.join(directory, f"{pid}{suffix}.jpg"), "wb") as handle:
+            handle.write(data)
+
+
+def _read_photo_files(directory: str, ids: list[str], thumb: bool) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for pid in ids:
+        path = os.path.join(directory, f"{pid}{'_t' if thumb else ''}.jpg")
+        try:
+            with open(path, "rb") as handle:
+                out[pid] = base64.b64encode(handle.read()).decode("ascii")
+        except OSError:
+            continue
+    return out
+
+
+def _remove_photo_files(directory: str, ids: list[str]) -> None:
+    for pid in ids:
+        if not _PHOTO_ID.match(str(pid)):
+            continue
+        for suffix in ("", "_t"):
+            try:
+                os.remove(os.path.join(directory, f"{pid}{suffix}.jpg"))
+            except OSError:
+                pass
+
+
 class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Un solo oggetto che tiene dati, regole e comandi dell'integrazione."""
 
@@ -142,6 +190,10 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=timedelta(seconds=UPDATE_SECONDS),
         )
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._series_store: Store[dict[str, Any]] = Store(hass, 1, SERIES_STORAGE_KEY)
+        self._series: list[dict[str, Any]] = []
+        self._series_saved = 0
+        self._solar_on = False
         self.stored: dict[str, Any] = _empty_store()
         self._run: dict[str, Any] | None = None
         self._cancel_stop = None
@@ -178,6 +230,9 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     base[key] = data[key]
             base["state"] = {**_empty_store()["state"], **(data.get("state") or {})}
             self.stored = base
+        series = await self._series_store.async_load()
+        if series and isinstance(series.get("points"), list):
+            self._series = logic.series_prune(series["points"], dt_util.now().timestamp())
         run = self.stored["state"].get("run")
         if run:
             until = dt_util.parse_datetime(run["until"])
@@ -192,6 +247,8 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._cancel_stop:
             self._cancel_stop()
             self._cancel_stop = None
+        if self._series:
+            await self._series_store.async_save({"points": self._series})
         await super().async_shutdown()
 
     def _schedule_save(self) -> None:
@@ -316,6 +373,7 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except Exception:  # noqa: BLE001 - un errore non deve fermare gli altri controlli
                 _LOGGER.exception("Errore nel controllo %s", name)
         self._first_tick = False
+        self._sample_series(now)
         return self._snapshot(now)
 
     def _collect(self, now: datetime) -> None:
@@ -330,6 +388,7 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ("lamp_w", CONF_LAMP_POWER, stale),
             ("mats_w", CONF_MATS_POWER, stale),
             ("heater_w", CONF_HEATER_POWER, stale),
+            ("solar_w", CONF_SOLAR, gh["solar_stale_min"]),
             ("soil_in", CONF_SOIL_INDOOR, None),
             ("outdoor_c", CONF_OUTDOOR_TEMP, None),
             ("rain_24h", CONF_RAIN_24H, None),
@@ -344,6 +403,7 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         soils = [self._read(e, now)[0] for e in conf.get(CONF_SOIL_OUTDOOR) or []]
         soils = [v for v in soils if v is not None]
         r["soil_out"] = round(sum(soils) / len(soils), 1) if soils else None
+        r["solar_surplus_w"] = logic.solar_surplus(r["solar_w"], r["solar_w_fresh"], gh["solar_invert"])
         r["vpd"] = None
         if r["air_c"] is not None and r["rh"] is not None and r["air_c_fresh"] and r["rh_fresh"]:
             r["vpd"] = round(logic.vpd_kpa(r["air_c"], r["rh"], gh["leaf_offset_c"]), 2)
@@ -355,6 +415,16 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         gh = self.settings["greenhouse"]
         r = self._readings
         demand = logic.tent_demand(self.stored["batches"], gh)
+        was_solar = self._solar_on
+        self._solar_on = bool(gh["solar_boost"]) and logic.solar_active(
+            r["solar_surplus_w"], gh["solar_min_w"], self._solar_on
+        )
+        demand = logic.apply_solar_boost(demand, gh, self._solar_on)
+        if was_solar != self._solar_on:
+            if self._solar_on:
+                self._event("solar", f"Fotovoltaico: surplus di {r['solar_surplus_w']:.0f} W, la serra si scalda di più")
+            else:
+                self._event("solar", "Fotovoltaico: surplus finito, obiettivi di nuovo normali")
         self._demand = demand
         delay = timedelta(minutes=gh["alert_delay_min"])
 
@@ -865,6 +935,11 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "heater_locked": self._heater_locked,
                 "mats_locked": self._mats_locked,
                 "lamp_overheat": self._lamp_overheat,
+                "solar": {
+                    "configured": bool(conf.get(CONF_SOLAR)),
+                    "surplus_w": self._readings.get("solar_surplus_w"),
+                    "boost": bool(self._demand.get("solar_boost")),
+                },
                 **self._gh_status,
             },
             "irrigation": {
@@ -937,9 +1012,13 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "valve": bool(conf.get(CONF_VALVE)),
                 "weather": bool(conf.get(CONF_WEATHER)),
                 "gemini": bool(conf.get(CONF_GEMINI_KEY)),
+                "solar": bool(conf.get(CONF_SOLAR)),
             },
             "chat": self.stored["chat"][-CHAT_KEPT:],
             "sowing": self.sowing_state(dt_util.now()),
+            "harvest": logic.harvest_stats(self.stored["harvests"], self.stored["batches"]),
+            "seeds": self.seeds_state(),
+            "photo_counts": self.photo_counts(),
         })
         return snap
 
@@ -1037,6 +1116,10 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise ServiceValidationError("Piante non trovate")
         for tray in self.stored["trays"]:  # i bicchierini di quel gruppo tornano liberi
             tray["cells"] = {k: v for k, v in tray["cells"].items() if v.get("batch_id") != batch_id}
+        gone = [p for p in self.stored["photos"] if p.get("batch_id") == batch_id]
+        if gone:
+            self.stored["photos"] = [p for p in self.stored["photos"] if p.get("batch_id") != batch_id]
+            await self.hass.async_add_executor_job(_remove_photo_files, self._photo_dir(), [p["id"] for p in gone])
         await self._save_now()
         await self.async_refresh()
 
@@ -1084,6 +1167,7 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             existing = {"id": uuid.uuid4().hex[:8], "status": "soaking", "notified": {}}
             soaks.append(existing)
             self._event("sowing", f"Ammollo in camomilla: {name} ({seeds} semi)")
+            self._consume_seeds(payload.get("seed_id"), seeds)
         elif existing.get("started_at") != stamp:
             existing["notified"] = {}
         existing.update({
@@ -1191,6 +1275,8 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if soak:
             soak["status"] = "sown"
             soak["sown_on"] = sown.isoformat()
+        else:
+            self._consume_seeds(payload.get("seed_id"), len(keys))
         self._event("sowing", f"Semina: {name} ({len(keys)}) in {tray['name']}")
         await self._save_now()
         await self.async_refresh()
@@ -1242,6 +1328,241 @@ class PepperFarmCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_set_option(self, section: str, key: str, value: Any) -> None:
         """Cambia una sola impostazione (usato dagli interruttori delle entità)."""
         await self.async_save_settings({section: {key: value}})
+
+    # ------------------------------------------------------------ storico serra
+    def _sample_series(self, now: datetime) -> None:
+        """Un campione ogni 5 minuti: misure valide e carichi accesi, per i grafici."""
+        ts = int(now.timestamp())
+        if self._series and ts - self._series[-1]["t"] < logic.SERIES_STEP_S - 5:
+            return
+        r = self._readings
+        conf = self.config
+        values = {
+            "a": r["air_c"] if r["air_c_fresh"] else None,
+            "h": r["rh"] if r["rh_fresh"] else None,
+            "s": r["substrate_c"] if r["substrate_c_fresh"] else None,
+            "v": r["vpd"], "o": r["outdoor_c"], "w": r["solar_surplus_w"],
+        }
+        flags = {
+            "lamp": self._is_on(conf.get(CONF_LAMP)), "mats": self._is_on(conf.get(CONF_MATS)),
+            "humid": self._is_on(conf.get(CONF_HUMIDIFIER)), "heater": self._is_on(conf.get(CONF_HEATER)),
+        }
+        point = logic.series_point(ts, values, flags)
+        if all(point[k] is None for k in logic.SERIES_VALUES) and not point["f"]:
+            return
+        self._series.append(point)
+        self._series = logic.series_prune(self._series, ts)
+        if ts - self._series_saved >= 900:
+            self._series_saved = ts
+            self._series_store.async_delay_save(lambda: {"points": self._series}, 5)
+
+    def series_state(self, hours: float) -> dict[str, Any]:
+        view = logic.series_view(self._series, dt_util.now().timestamp(), hours)
+        profile = self._demand.get("profile")
+        bands: dict[str, list[float]] = {}
+        if profile:
+            bands = {"a": [profile["air_min"], profile["air_max"]],
+                     "h": [profile["rh_min"], profile["rh_max"]],
+                     "v": [profile["vpd_min"], profile["vpd_max"]]}
+        view["bands"] = bands
+        view["configured"] = {
+            "air": bool(self.config.get(CONF_AIR_TEMP)), "rh": bool(self.config.get(CONF_AIR_HUM)),
+            "substrate": bool(self.config.get(CONF_SUBSTRATE_TEMP)),
+            "outdoor": bool(self.config.get(CONF_OUTDOOR_TEMP)), "solar": bool(self.config.get(CONF_SOLAR)),
+            "lamp": bool(self.config.get(CONF_LAMP)), "mats": bool(self.config.get(CONF_MATS)),
+            "humid": bool(self.config.get(CONF_HUMIDIFIER)), "heater": bool(self.config.get(CONF_HEATER)),
+        }
+        return view
+
+    # ------------------------------------------------------------------ raccolto
+    async def async_save_harvest(self, payload: dict[str, Any]) -> dict[str, Any]:
+        today = dt_util.now().date()
+        try:
+            clean = logic.clean_harvest(payload, today, self.stored["batches"])
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        harvests: list[dict[str, Any]] = self.stored["harvests"]
+        existing = next((h for h in harvests if h["id"] == payload.get("id")), None)
+        if existing is None:
+            existing = {"id": uuid.uuid4().hex[:8]}
+            harvests.append(existing)
+            parts = []
+            if clean["count"]:
+                parts.append(f"{clean['count']} peperoncini")
+            if clean["grams"]:
+                parts.append(f"{clean['grams']:g} g")
+            self._event("harvest", f"Raccolto: {clean['name']} ({', '.join(parts)})")
+        existing.update(clean)
+        del harvests[:-HARVESTS_KEPT]
+        await self._save_now()
+        await self.async_refresh()
+        return existing
+
+    async def async_delete_harvest(self, harvest_id: str) -> None:
+        before = len(self.stored["harvests"])
+        self.stored["harvests"] = [h for h in self.stored["harvests"] if h["id"] != harvest_id]
+        if len(self.stored["harvests"]) == before:
+            raise ServiceValidationError("Raccolto non trovato")
+        await self._save_now()
+        await self.async_refresh()
+
+    # --------------------------------------------------------------- archivio semi
+    def seeds_state(self) -> list[dict[str, Any]]:
+        today = dt_util.now().date()
+        views = [logic.seed_view(p, today) for p in self.stored["seeds"]]
+        return sorted(views, key=lambda v: (str(v["name"]).lower(), -int(v["year"])))
+
+    async def async_save_seed(self, payload: dict[str, Any]) -> dict[str, Any]:
+        today = dt_util.now().date()
+        try:
+            clean = logic.clean_seed_pack(payload, today)
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        seeds: list[dict[str, Any]] = self.stored["seeds"]
+        existing = next((p for p in seeds if p["id"] == payload.get("id")), None)
+        if existing is None:
+            if len(seeds) >= SEEDS_KEPT:
+                raise ServiceValidationError("Troppe bustine: elimina quelle vuote")
+            existing = {"id": uuid.uuid4().hex[:8], "added": today.isoformat()}
+            seeds.append(existing)
+            self._event("seeds", f"Nuova bustina: {clean['name']} ({clean['qty']} semi)")
+        existing.update(clean)
+        await self._save_now()
+        await self.async_refresh()
+        return existing
+
+    async def async_delete_seed(self, seed_id: str) -> None:
+        before = len(self.stored["seeds"])
+        self.stored["seeds"] = [p for p in self.stored["seeds"] if p["id"] != seed_id]
+        if len(self.stored["seeds"]) == before:
+            raise ServiceValidationError("Bustina non trovata")
+        await self._save_now()
+        await self.async_refresh()
+
+    def _consume_seeds(self, seed_id: Any, qty: int) -> None:
+        """Toglie `qty` semi da una bustina (senza andare sotto zero); non salva da sola."""
+        pack = next((p for p in self.stored["seeds"] if p["id"] == seed_id), None)
+        if pack is not None:
+            pack["qty"] = max(0, int(pack.get("qty") or 0) - max(0, int(qty)))
+
+    async def async_use_seeds(self, seed_id: str, qty: int) -> None:
+        if not any(p["id"] == seed_id for p in self.stored["seeds"]):
+            raise ServiceValidationError("Bustina non trovata")
+        self._consume_seeds(seed_id, qty)
+        await self._save_now()
+        await self.async_refresh()
+
+    # ---------------------------------------------------------------- foto piante
+    def _photo_dir(self) -> str:
+        return self.hass.config.path(PHOTO_DIR)
+
+    def photo_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for p in self.stored["photos"]:
+            counts[p["batch_id"]] = counts.get(p["batch_id"], 0) + 1
+        return counts
+
+    def photo_list(self, batch_id: str | None = None) -> list[dict[str, Any]]:
+        photos = [p for p in self.stored["photos"] if batch_id is None or p["batch_id"] == batch_id]
+        return sorted(photos, key=lambda p: p["t"], reverse=True)[:PHOTOS_PER_BATCH]
+
+    async def async_photo_images(self, ids: list[str], thumb: bool) -> dict[str, str]:
+        """Foto o miniature in base64, per i soli id validi e presenti."""
+        known = {p["id"] for p in self.stored["photos"]}
+        wanted = [i for i in ids if i in known and _PHOTO_ID.match(i)][:30]
+        return await self.hass.async_add_executor_job(
+            _read_photo_files, self._photo_dir(), wanted, thumb
+        )
+
+    async def async_add_photo(
+        self, batch_id: str, image_b64: str, thumb_b64: str, note: str, analyze: bool
+    ) -> dict[str, Any]:
+        batch = next((b for b in self.stored["batches"] if b["id"] == batch_id), None)
+        if batch is None:
+            raise ServiceValidationError("Piante non trovate")
+        photos: list[dict[str, Any]] = self.stored["photos"]
+        if sum(1 for p in photos if p["batch_id"] == batch_id) >= PHOTOS_PER_BATCH:
+            raise ServiceValidationError(
+                f"Hai già {PHOTOS_PER_BATCH} foto di questo gruppo: elimina le più vecchie"
+            )
+        if len(photos) >= PHOTOS_TOTAL:
+            raise ServiceValidationError("Troppe foto salvate: elimina quelle che non servono")
+        try:
+            full = logic.decode_jpeg(image_b64, logic.PHOTO_MAX_BYTES)
+            thumb = logic.decode_jpeg(thumb_b64, logic.THUMB_MAX_BYTES)
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        pid = uuid.uuid4().hex[:12]
+        try:
+            await self.hass.async_add_executor_job(
+                _write_photo_files, self._photo_dir(), pid, full, thumb
+            )
+        except OSError as err:
+            raise HomeAssistantError(f"Non riesco a salvare la foto: {err}") from err
+        record = {
+            "id": pid, "batch_id": batch_id, "t": dt_util.now().isoformat(timespec="seconds"),
+            "note": str(note or "").strip()[:200], "analysis": None, "analysis_t": None,
+        }
+        photos.append(record)
+        self._event("photo", f"Foto: {batch.get('name')}")
+        error = None
+        if analyze:
+            try:
+                await self._analyze_photo(record, full)
+            except GeminiError as err:
+                error = str(err)
+        await self._save_now()
+        await self.async_refresh()
+        return {"photo": record, "analysis_error": error}
+
+    async def _analyze_photo(self, record: dict[str, Any], jpeg: bytes) -> None:
+        batch = next((b for b in self.stored["batches"] if b["id"] == record["batch_id"]), None)
+        today = dt_util.now().date()
+        fert = self.settings["fertilizer"]
+        views = [logic.batch_view(b, today, fert) for b in self.stored["batches"]]
+        view = logic.batch_view(batch, today, fert) if batch else {}
+        previous = next(
+            (p for p in sorted(self.stored["photos"], key=lambda p: p["t"], reverse=True)
+             if p["batch_id"] == record["batch_id"] and p["id"] != record["id"]
+             and p.get("analysis") and p["t"] < record["t"]),
+            None,
+        )
+        prompt = build_prompt(
+            photo_prompt(
+                view.get("name", "piante"), view.get("species_label", ""),
+                STAGE_LABELS.get(view.get("stage"), ""), view.get("age_days"),
+                record["t"][:10], previous,
+            ),
+            build_context(views, self._readings, STAGE_LABELS),
+        )
+        conf = self.config
+        text = await async_generate(
+            self.hass, conf.get(CONF_GEMINI_KEY) or "",
+            conf.get(CONF_GEMINI_MODEL) or DEFAULT_GEMINI_MODEL, prompt,
+            image_b64=base64.b64encode(jpeg).decode("ascii"), mime="image/jpeg",
+        )
+        record["analysis"] = text
+        record["analysis_t"] = dt_util.now().isoformat(timespec="seconds")
+
+    async def async_analyze_photo(self, photo_id: str) -> dict[str, Any]:
+        record = next((p for p in self.stored["photos"] if p["id"] == photo_id), None)
+        if record is None or not _PHOTO_ID.match(photo_id):
+            raise ServiceValidationError("Foto non trovata")
+        images = await self.async_photo_images([photo_id], False)
+        if photo_id not in images:
+            raise ServiceValidationError("Il file della foto non c'è più")
+        await self._analyze_photo(record, base64.b64decode(images[photo_id]))
+        await self._save_now()
+        return record
+
+    async def async_delete_photo(self, photo_id: str) -> None:
+        before = len(self.stored["photos"])
+        self.stored["photos"] = [p for p in self.stored["photos"] if p["id"] != photo_id]
+        if len(self.stored["photos"]) == before:
+            raise ServiceValidationError("Foto non trovata")
+        await self.hass.async_add_executor_job(_remove_photo_files, self._photo_dir(), [photo_id])
+        await self._save_now()
+        await self.async_refresh()
 
     # ------------------------------------------------------------------ Gemini
     async def async_ask(

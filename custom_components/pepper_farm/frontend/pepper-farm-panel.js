@@ -68,6 +68,14 @@ const FERT_FIELDS = [
   ["fertilizer", "wait_days", "Prima dose dopo un cambio di stadio (giorni)", "number", "", { min: 0, max: 30, step: 1 }],
   ["fertilizer", "remind_every_days", "Ripeti il promemoria ogni (giorni)", "number", "Se non segni «concimato»", { min: 1, max: 14, step: 1 }],
 ];
+const SOLAR_FIELDS = [
+  ["greenhouse", "solar_boost", "Più calore quando c'è surplus", "checkbox", ""],
+  ["greenhouse", "solar_min_w", "Surplus minimo (W)", "number", "Il boost parte sopra questo valore e si ferma sotto il 60% di esso", { min: 50, max: 10000, step: 50 }],
+  ["greenhouse", "solar_boost_air_c", "Aria più calda di (°C)", "number", "Alza l'obiettivo del riscaldatore, sempre sotto i limiti di sicurezza", { min: 0, max: 5, step: 0.5 }],
+  ["greenhouse", "solar_boost_substrate_c", "Substrato più caldo di (°C)", "number", "Alza l'obiettivo dei tappetini", { min: 0, max: 3, step: 0.5 }],
+  ["greenhouse", "solar_invert", "Il sensore è negativo quando immetto in rete", "checkbox", ""],
+  ["greenhouse", "solar_stale_min", "Sensore fermo dopo (min)", "number", "", { min: 2, max: 120, step: 1 }],
+];
 const NOTE_FIELDS = [
   ["notifications", "alerts", "Allarmi", "checkbox", ""],
   ["notifications", "milestones", "Promemoria del calendario", "checkbox", ""],
@@ -104,14 +112,183 @@ const timeIt = (iso) => (iso ? new Date(iso).toLocaleTimeString("it-IT", { hour:
 const dayTimeIt = (iso) => (iso ? `${dateIt(iso)} ${timeIt(iso)}` : "–");
 const rich = (text) => esc(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
 
-async function photoToJpegBase64(file, max = 1024) {
+// ---- QR code (byte mode, correzione M, versioni 1-10): nessuna dipendenza ----
+const QR_EC_M = [null,
+  { ec: 10, blocks: [[1, 16]] }, { ec: 16, blocks: [[1, 28]] }, { ec: 26, blocks: [[1, 44]] },
+  { ec: 18, blocks: [[2, 32]] }, { ec: 24, blocks: [[2, 43]] }, { ec: 16, blocks: [[4, 27]] },
+  { ec: 18, blocks: [[4, 31]] }, { ec: 22, blocks: [[2, 38], [2, 39]] }, { ec: 22, blocks: [[3, 36], [2, 37]] },
+  { ec: 26, blocks: [[4, 43], [1, 44]] },
+];
+const QR_ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
+const QR_GF_EXP = new Array(512), QR_GF_LOG = new Array(256);
+(() => { let x = 1; for (let i = 0; i < 255; i++) { QR_GF_EXP[i] = x; QR_GF_LOG[x] = i; x <<= 1; if (x & 256) x ^= 0x11d; } for (let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255]; })();
+
+function qrRsRemainder(data, ecLen) {
+  let gen = [1];
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) {
+      next[j] ^= gen[j];
+      next[j + 1] ^= gen[j] === 0 ? 0 : QR_GF_EXP[QR_GF_LOG[gen[j]] + i];
+    }
+    gen = next;
+  }
+  const rem = new Array(ecLen).fill(0);
+  for (const byte of data) {
+    const factor = byte ^ rem.shift();
+    rem.push(0);
+    if (factor !== 0) for (let i = 0; i < ecLen; i++) rem[i] ^= gen[i + 1] === 0 ? 0 : QR_GF_EXP[QR_GF_LOG[gen[i + 1]] + QR_GF_LOG[factor]];
+  }
+  return rem;
+}
+
+function qrBch(value, poly, bits) {
+  let v = value << bits;
+  const top = (n) => 31 - Math.clz32(n);
+  while (v !== 0 && top(v) >= top(poly)) v ^= poly << (top(v) - top(poly));
+  return (value << bits) | v;
+}
+
+function qrMatrix(text) {
+  const bytes = Array.from(new TextEncoder().encode(String(text)));
+  let version = 0;
+  for (let v = 1; v <= 10; v++) {
+    const cap = QR_EC_M[v].blocks.reduce((n, [c, d]) => n + c * d, 0);
+    if (4 + (v < 10 ? 8 : 16) + bytes.length * 8 <= cap * 8) { version = v; break; }
+  }
+  if (!version) throw new Error("Testo troppo lungo per il QR");
+  const info = QR_EC_M[version];
+  const dataCap = info.blocks.reduce((n, [c, d]) => n + c * d, 0);
+
+  // bit del messaggio
+  const bits = [];
+  const put = (value, len) => { for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1); };
+  put(4, 4); put(bytes.length, version < 10 ? 8 : 16);
+  bytes.forEach((b) => put(b, 8));
+  put(0, Math.min(4, dataCap * 8 - bits.length));
+  while (bits.length % 8) bits.push(0);
+  const words = [];
+  for (let i = 0; i < bits.length; i += 8) words.push(parseInt(bits.slice(i, i + 8).join(""), 2));
+  for (let pad = 0xec; words.length < dataCap; pad ^= 0xec ^ 0x11) words.push(pad);
+
+  // blocchi e correzione d'errore
+  const blocks = [];
+  let at = 0;
+  for (const [count, size] of info.blocks) for (let i = 0; i < count; i++) { const d = words.slice(at, at + size); at += size; blocks.push({ d, e: qrRsRemainder(d, info.ec) }); }
+  const out = [];
+  const maxData = Math.max(...blocks.map((b) => b.d.length));
+  for (let i = 0; i < maxData; i++) for (const b of blocks) if (i < b.d.length) out.push(b.d[i]);
+  for (let i = 0; i < info.ec; i++) for (const b of blocks) out.push(b.e[i]);
+  const stream = [];
+  out.forEach((w) => put2(stream, w, 8));
+  function put2(arr, value, len) { for (let i = len - 1; i >= 0; i--) arr.push((value >>> i) & 1); }
+
+  const n = 17 + 4 * version;
+  const mod = Array.from({ length: n }, () => new Array(n).fill(false));
+  const fn = Array.from({ length: n }, () => new Array(n).fill(false));
+  const set = (r, c, dark) => { mod[r][c] = dark; fn[r][c] = true; };
+
+  const finder = (r0, c0) => {
+    for (let dr = -1; dr <= 7; dr++) for (let dc = -1; dc <= 7; dc++) {
+      const r = r0 + dr, c = c0 + dc;
+      if (r < 0 || r >= n || c < 0 || c >= n) continue;
+      const ring = Math.max(Math.abs(dr - 3), Math.abs(dc - 3));
+      set(r, c, ring !== 2 && ring !== 4);
+    }
+  };
+  finder(0, 0); finder(0, n - 7); finder(n - 7, 0);
+  for (let i = 8; i < n - 8; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  const pos = QR_ALIGN[version];
+  for (const r of pos) for (const c of pos) {
+    if ((r === 6 && c === 6) || (r === 6 && c === n - 7) || (r === n - 7 && c === 6)) continue;
+    for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) set(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+  }
+  // riserva formato e versione, modulo scuro
+  for (let i = 0; i < 9; i++) { if (!fn[8][i]) set(8, i, false); if (!fn[i][8]) set(i, 8, false); }
+  for (let i = 0; i < 8; i++) { set(8, n - 1 - i, false); set(n - 1 - i, 8, false); }
+  set(n - 8, 8, true);
+  if (version >= 7) {
+    const v = qrBch(version, 0x1f25, 12);
+    for (let i = 0; i < 18; i++) { const dark = ((v >>> i) & 1) === 1; set(Math.floor(i / 3), n - 11 + (i % 3), dark); set(n - 11 + (i % 3), Math.floor(i / 3), dark); }
+  }
+
+  // posa i dati a zig-zag
+  let bit = 0, up = true;
+  const data = Array.from({ length: n }, () => new Array(n).fill(false));
+  for (let col = n - 1; col > 0; col -= 2) {
+    if (col === 6) col--;
+    for (let k = 0; k < n; k++) {
+      const r = up ? n - 1 - k : k;
+      for (let dc = 0; dc < 2; dc++) {
+        const c = col - dc;
+        if (fn[r][c]) continue;
+        data[r][c] = bit < stream.length ? stream[bit] === 1 : false;
+        bit++;
+      }
+    }
+    up = !up;
+  }
+
+  const masks = [
+    (r, c) => (r + c) % 2 === 0, (r) => r % 2 === 0, (r, c) => c % 3 === 0, (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0, (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0, (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+  ];
+  const build = (m) => {
+    const grid = mod.map((row) => row.slice());
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (!fn[r][c]) grid[r][c] = data[r][c] !== masks[m](r, c);
+    const f = qrBch((0 << 3) | m, 0x537, 10) ^ 0x5412; // correzione M = 00
+    const fb = (i) => ((f >>> i) & 1) === 1;
+    for (let i = 0; i <= 5; i++) grid[i][8] = fb(i);
+    grid[7][8] = fb(6); grid[8][8] = fb(7); grid[8][7] = fb(8);
+    for (let i = 9; i < 15; i++) grid[8][14 - i] = fb(i);
+    for (let i = 0; i < 8; i++) grid[8][n - 1 - i] = fb(i);
+    for (let i = 8; i < 15; i++) grid[n - 15 + i][8] = fb(i);
+    grid[n - 8][8] = true;
+    return grid;
+  };
+  const penalty = (g) => {
+    let p = 0;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let a = 0; a < n; a++) {
+        let run = 1;
+        for (let b = 1; b < n; b++) {
+          const cur = pass ? g[b][a] : g[a][b], prev = pass ? g[b - 1][a] : g[a][b - 1];
+          if (cur === prev) { run++; if (run === 5) p += 3; else if (run > 5) p++; } else run = 1;
+        }
+        for (let b = 0; b + 10 < n; b++) {
+          const line = (i) => (pass ? g[b + i][a] : g[a][b + i]);
+          const a1 = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0], a2 = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1];
+          if (a1.every((v, i) => line(i) === (v === 1)) || a2.every((v, i) => line(i) === (v === 1))) p += 40;
+        }
+      }
+    }
+    for (let r = 0; r < n - 1; r++) for (let c = 0; c < n - 1; c++) if (g[r][c] === g[r][c + 1] && g[r][c] === g[r + 1][c] && g[r][c] === g[r + 1][c + 1]) p += 3;
+    const dark = g.reduce((s, row) => s + row.filter(Boolean).length, 0);
+    p += Math.floor(Math.abs((dark * 100) / (n * n) - 50) / 5) * 10;
+    return p;
+  };
+  let best = null, bestScore = Infinity;
+  for (let m = 0; m < 8; m++) { const g = build(m); const s = penalty(g); if (s < bestScore) { bestScore = s; best = g; } }
+  return best;
+}
+
+// QR come SVG (con bordo bianco di 4 moduli)
+function qrSvg(text, px = 220) {
+  const m = qrMatrix(text), n = m.length, q = 4;
+  let path = "";
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (m[r][c]) path += `M${c + q},${r + q}h1v1h-1z`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + 2 * q} ${n + 2 * q}" width="${px}" height="${px}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+}
+
+async function photoToJpegBase64(file, max = 1024, quality = 0.85) {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
   canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
+  return canvas.toDataURL("image/jpeg", quality).split(",")[1];
 }
 
 const CSS = `
@@ -207,6 +384,29 @@ th { opacity:.6; font-weight:500; }
 .dot { display:inline-block; width:10px; height:10px; border-radius:50%; border:2px solid; vertical-align:middle; }
 .sk { padding:10px 0; border-bottom:1px dashed rgba(120,180,255,.15); }
 .sk:last-child { border-bottom:0; }
+.seg { display:inline-flex; gap:4px; }
+.seg button { background:rgba(20,46,92,.5); color:#bcd6ff; border:1px solid rgba(120,180,255,.25); border-radius:999px; padding:5px 14px; cursor:pointer; font-size:.82rem; }
+.seg button.on { color:#fff; background:rgba(40,110,210,.6); border-color:rgba(120,200,255,.6); }
+.chart { margin:10px 0 2px; }
+.chart svg { width:100%; height:auto; display:block; overflow:visible; }
+.chart .ttl { font-size:.8rem; opacity:.75; margin-bottom:2px; display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; }
+.chart .ttl i { display:inline-block; width:14px; height:3px; border-radius:2px; margin-right:4px; vertical-align:middle; }
+.chart text { fill:#9fbbe6; font-size:9px; }
+.chart .grid line { stroke:rgba(120,180,255,.14); stroke-width:.6; }
+.strip { display:flex; align-items:center; gap:8px; margin:3px 0; font-size:.78rem; }
+.strip span { width:86px; flex:0 0 86px; opacity:.75; }
+.strip svg { flex:1; height:12px; display:block; border-radius:3px; background:rgba(8,20,44,.5); }
+.thumbs { display:grid; grid-template-columns:repeat(auto-fill,minmax(92px,1fr)); gap:8px; margin:10px 0; }
+.thumb { position:relative; padding:0; border:1px solid rgba(120,180,255,.3); border-radius:12px; overflow:hidden; background:rgba(8,20,44,.6); cursor:pointer; aspect-ratio:1; }
+.thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+.thumb span { position:absolute; left:0; right:0; bottom:0; font-size:.68rem; padding:2px 5px; background:rgba(2,8,20,.7); text-align:left; color:#e8f1ff; }
+.thumb b { position:absolute; top:4px; right:4px; font-size:.75rem; }
+.fullimg { width:100%; border-radius:12px; display:block; margin:8px 0; }
+.qrbox { background:#fff; border-radius:12px; padding:6px; width:min(260px,100%); margin:8px auto; }
+.qrbox svg { width:100%; height:auto; display:block; }
+.seedrow { padding:9px 0; border-bottom:1px dashed rgba(120,180,255,.15); }
+.seedrow:last-child { border-bottom:0; }
+.bigcard { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
 `;
 
 class PepperFarmPanel extends HTMLElement {
@@ -222,6 +422,10 @@ class PepperFarmPanel extends HTMLElement {
     this._draft = "";
     this._toast = null;
     this._narrow = false;
+    this._series = null;
+    this._seriesHours = 24;
+    this._thumbs = {};
+    this._deepLinkDone = false;
     this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
     this.shadowRoot.addEventListener("input", (e) => {
       if (e.target.id === "ask-text") this._draft = e.target.value;
@@ -254,7 +458,9 @@ class PepperFarmPanel extends HTMLElement {
   async _load(silent = false) {
     try {
       this._state = await this._ws("state");
+      this._openDeepLink();
       this._render();
+      if (this._tab === "greenhouse") this._loadSeries(true);
     } catch (err) {
       if (!silent) this._showToast(err.message || "Impossibile leggere Pepper Farm", true);
     }
@@ -275,6 +481,27 @@ class PepperFarmPanel extends HTMLElement {
       return null;
     }
   }
+  // Link dalle etichette QR: ?g=<id del gruppo> apre subito quel gruppo.
+  _openDeepLink() {
+    if (this._deepLinkDone || !this._state) return;
+    this._deepLinkDone = true;
+    let id = "";
+    try { id = new URLSearchParams(window.location.search).get("g") || ""; } catch (_) { id = ""; }
+    if (!id) return;
+    try { window.history.replaceState(null, "", window.location.pathname); } catch (_) { /* niente */ }
+    if (this._state.batches.some((b) => b.id === id)) this._modal = { type: "group", id };
+    else this._showToast("Questo gruppo di piante non esiste più", true);
+  }
+
+  async _loadSeries(silent = false) {
+    try {
+      this._series = await this._ws("series", { hours: this._seriesHours });
+      if (this._tab === "greenhouse" && !this._modal) this._render();
+    } catch (err) {
+      if (!silent) this._showToast(err.message || "Impossibile leggere lo storico", true);
+    }
+  }
+
   _showToast(text, error = false) {
     this._toast = { text, error };
     this._render();
@@ -286,6 +513,22 @@ class PepperFarmPanel extends HTMLElement {
   _onChange(e) {
     if (e.target.id === "photo-input" && e.target.files[0]) this._pickPhoto(e.target.files[0]);
     if (e.target.id === "chat-batch") this._chatBatch = e.target.value;
+    if (e.target.id === "photo-add-input" && e.target.files[0]) this._addPhoto(e.target.files[0]);
+    if (e.target.id === "h-batch" && this._modal && this._modal.type === "harvest") { this._readHarvest(); this._render(); }
+    if (e.target.id === "q-base" && this._modal && this._modal.type === "label") {
+      try { window.localStorage.setItem("pepper_farm_qr_base", e.target.value.trim()); } catch (_) { /* niente */ }
+      this._render();
+    }
+    if (e.target.id === "s-seed") {
+      const pack = this._state.seeds.find((x) => x.id === e.target.value);
+      if (pack) { this._field("s-name").value = pack.name; this._field("s-species").value = pack.species; }
+    }
+    if (e.target.id === "sw-seed" && this._modal && this._modal.type === "sow") {
+      this._readSow();
+      const pack = this._state.seeds.find((x) => x.id === this._modal.sow.seed_id);
+      if (pack) { this._modal.sow.name = pack.name; this._modal.sow.species = pack.species; }
+      this._render();
+    }
     if (e.target.id === "sw-soak" && this._modal && this._modal.type === "sow") {
       this._readSow();
       const k = this._state.sowing.soaks.find((x) => x.id === this._modal.sow.soak_id);
@@ -316,7 +559,8 @@ class PepperFarmPanel extends HTMLElement {
     const s = this._state;
     switch (act) {
       case "menu": this.dispatchEvent(new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })); break;
-      case "tab": this._tab = el.dataset.tab; this._render(); break;
+      case "tab": this._tab = el.dataset.tab; this._render(); if (this._tab === "greenhouse") this._loadSeries(true); break;
+      case "series-hours": this._seriesHours = Number(el.dataset.hours); this._series = null; this._render(); this._loadSeries(); break;
       case "refresh": this._load(); break;
       case "batch-new": this._modal = { type: "batch", batch: { stage: "germination", species: "annuum", qty: 4, sown_on: new Date().toISOString().slice(0, 10) } }; this._render(); break;
       case "batch-edit": this._modal = { type: "batch", batch: { ...s.batches.find((b) => b.id === id) } }; this._render(); break;
@@ -385,6 +629,36 @@ class PepperFarmPanel extends HTMLElement {
         if (result) { this._modal = null; this._render(); }
         break;
       }
+      case "harvest-new": this._openHarvest({ batch_id: id }); break;
+      case "harvest-edit": this._openHarvest({ ...s.harvest.recent.find((h) => h.id === id) }); break;
+      case "harvest-save": await this._saveHarvest(); break;
+      case "harvest-delete":
+        if (confirm("Eliminare questo raccolto?")) { this._modal = null; await this._call("harvest_delete", { harvest_id: id }, "Raccolto eliminato"); }
+        break;
+      case "photos-open": await this._openPhotos(id); break;
+      case "photo-pick": this._readPhotoForm(); this._field("photo-add-input").click(); break;
+      case "photo-view": this._readPhotoForm(); this._modal.open = id; this._render(); this._loadFull(id); break;
+      case "photo-back": this._modal.open = null; this._render(); break;
+      case "photo-analyze": await this._analyzePhoto(id); break;
+      case "photo-delete": await this._deletePhoto(id); break;
+      case "label-open": this._modal = { type: "label", ids: [id] }; this._render(); break;
+      case "labels-open": this._modal = { type: "label", ids: s.batches.map((b) => b.id) }; this._render(); break;
+      case "label-print": this._printLabels(this._modal.ids); break;
+      case "label-download": this._downloadQr(id); break;
+      case "group-go": this._tab = "plants"; this._modal = null; this._render(); break;
+      case "group-harvest": this._openHarvest({ batch_id: id }); break;
+      case "group-photos": await this._openPhotos(id); break;
+      case "seed-new": this._modal = { type: "seed", seed: { species: "annuum", year: new Date().getFullYear(), qty: 10 } }; this._render(); break;
+      case "seed-edit": this._modal = { type: "seed", seed: { ...s.seeds.find((x) => x.id === id) } }; this._render(); break;
+      case "seed-save": await this._saveSeed(); break;
+      case "seed-delete":
+        if (confirm("Eliminare questa bustina?")) { this._modal = null; await this._call("seed_delete", { seed_id: id }, "Bustina eliminata"); }
+        break;
+      case "seed-use": {
+        const n = parseInt(window.prompt("Quanti semi hai usato?", "1"), 10);
+        if (n > 0) await this._call("seed_use", { seed_id: id, qty: n }, "Semi scalati dalla bustina");
+        break;
+      }
       default: break;
     }
   }
@@ -411,7 +685,7 @@ class PepperFarmPanel extends HTMLElement {
   _readSow() {
     if (!this._modal || this._modal.type !== "sow") return;
     const w = this._modal.sow;
-    for (const [key, id] of [["soak_id", "sw-soak"], ["name", "sw-name"], ["species", "sw-species"], ["sown_on", "sw-date"], ["tray_id", "sw-tray"]]) {
+    for (const [key, id] of [["soak_id", "sw-soak"], ["seed_id", "sw-seed"], ["name", "sw-name"], ["species", "sw-species"], ["sown_on", "sw-date"], ["tray_id", "sw-tray"]]) {
       const f = this._field(id);
       if (f) w[key] = f.value;
     }
@@ -431,6 +705,7 @@ class PepperFarmPanel extends HTMLElement {
     const w = this._modal.sow;
     const sowing = { tray_id: w.tray_id, name: w.name, species: w.species, sown_on: w.sown_on, cells: w.cells.map((k) => k.split(":").map(Number)) };
     if (w.soak_id) sowing.soak_id = w.soak_id;
+    else if (w.seed_id) sowing.seed_id = w.seed_id;
     const n = w.cells.length;
     const result = await this._call("sow", { sowing }, `Seminati ${n} bicchierini`);
     if (result) { this._modal = null; this._tab = "sowing"; this._render(); }
@@ -439,6 +714,7 @@ class PepperFarmPanel extends HTMLElement {
   async _saveSoak() {
     const g = (id) => this._field(id).value;
     const soak = { id: this._modal.soak.id, name: g("s-name"), species: g("s-species"), seeds: parseInt(g("s-seeds"), 10) || 1, started_at: g("s-start"), note: g("s-note") };
+    if (!soak.id && this._field("s-seed") && this._field("s-seed").value) soak.seed_id = this._field("s-seed").value;
     const result = await this._call("soak_save", { soak }, "Ammollo salvato");
     if (result) { this._modal = null; this._render(); }
   }
@@ -497,7 +773,7 @@ class PepperFarmPanel extends HTMLElement {
   }
 
   async _saveSettings(scope) {
-    const fields = { greenhouse: [...GH_FIELDS, ...HUMID_FIELDS, ...HEATER_FIELDS, ...NOTE_FIELDS], irrigation: [...IRR_FIELDS, ...CAL_FIELDS], fertilizer: FERT_FIELDS }[scope];
+    const fields = { greenhouse: [...GH_FIELDS, ...HUMID_FIELDS, ...HEATER_FIELDS, ...SOLAR_FIELDS, ...NOTE_FIELDS], irrigation: [...IRR_FIELDS, ...CAL_FIELDS], fertilizer: FERT_FIELDS }[scope];
     const settings = {};
     for (const [sec, key, , type, , opt] of fields) {
       const input = this._field(`f-${sec}-${key}`);
@@ -582,7 +858,7 @@ class PepperFarmPanel extends HTMLElement {
         <div class="kv"><div><b>${fmt(r.air_c)}°</b><span>Aria</span></div><div><b>${fmt(r.rh, 0)}%</b><span>Umidità</span></div>
           <div><b>${fmt(r.vpd, 2)}</b><span>VPD kPa</span></div><div><b>${fmt(r.substrate_c)}°</b><span>Substrato</span></div></div>
         <div>${this._pill("Lampada", gh.lamp_on, s.configured.lamp)}${this._pill("Tappetini", gh.mats_on, s.configured.mats)}${s.configured.humidifier ? this._pill("Umidificatore", gh.humidifier_on, true) : ""}${s.configured.heater ? this._pill("Riscaldatore", gh.heater_on, true) : ""}
-          <span class="pill ${this._vpdClass(r.vpd, s.profile)}">${d.active ? esc(s.stage_labels[d.stage]) : "Serra vuota"}</span></div>
+          <span class="pill ${this._vpdClass(r.vpd, s.profile)}">${d.active ? esc(s.stage_labels[d.stage]) : "Serra vuota"}</span>${this._solarPill()}</div>
         <div class="muted" style="margin-top:8px">${d.heat ? `Obiettivo substrato ${fmt(d.substrate_c, 0)} °C · ` : ""}Luce ${fmt(d.light_hours, 0)} h</div>
       </div>
       <div class="card"><h2>💧 Giardino</h2>
@@ -594,6 +870,7 @@ class PepperFarmPanel extends HTMLElement {
       <div class="card"><h2>🌱 Piante</h2>
         <div class="kv"><div><b>${s.batches.reduce((n, b) => n + (b.qty || 0), 0)}</b><span>Piante</span></div><div><b>${s.batches.length}</b><span>Gruppi</span></div></div>
         ${this._soakPills()}
+        ${s.harvest && s.harvest.entries ? `<div class="muted" style="margin-bottom:6px">🧺 Raccolto: ${s.harvest.total_count} peperoncini${s.harvest.total_grams ? `, ${fmt(s.harvest.total_grams, 0)} g` : ""}</div>` : ""}
         ${next ? `<div class="muted">Prossimo: <b>${esc(next.batch)}</b> – ${esc(next.label)} (${dateIt(next.date)})</div>` : `<div class="muted">Nessuna tappa in programma</div>`}
         ${s.fertilizer.due.length ? `<div style="margin-top:8px"><span class="pill warn">🧪 Da concimare: ${s.fertilizer.due.map((x) => esc(x.name)).join(", ")}</span></div>` : s.fertilizer.next ? `<div class="muted" style="margin-top:6px">Prossima concimazione: ${dateIt(s.fertilizer.next)}</div>` : ""}
       </div>
@@ -632,10 +909,15 @@ class PepperFarmPanel extends HTMLElement {
         <h3>Tappe indicative</h3>${ms}
         ${b.notes ? `<h3>Note</h3><div class="muted">${esc(b.notes)}</div>` : ""}
         <div class="row">${f.applies ? `<button class="btn" data-act="batch-fed" data-id="${b.id}">Concimato oggi</button>` : ""}${next ? `<button class="btn" data-act="batch-next" data-id="${b.id}">Avanza: ${esc(s.stage_labels[next])}</button>` : ""}
-          <button class="btn ghost" data-act="batch-edit" data-id="${b.id}">Modifica</button></div></div>`;
+          <button class="btn ghost" data-act="batch-edit" data-id="${b.id}">Modifica</button></div>
+        <div class="row"><button class="btn ghost" data-act="harvest-new" data-id="${b.id}">🧺 Raccolto</button>
+          <button class="btn ghost" data-act="photos-open" data-id="${b.id}">📷 Foto${(s.photo_counts || {})[b.id] ? ` (${s.photo_counts[b.id]})` : ""}</button>
+          <button class="btn ghost" data-act="label-open" data-id="${b.id}">🏷️ Etichetta</button></div></div>`;
     }).join("");
-    return `<div class="row" style="margin:0 0 12px"><button class="btn" data-act="batch-new">+ Aggiungi piante</button></div>
+    return `<div class="row" style="margin:0 0 12px"><button class="btn" data-act="batch-new">+ Aggiungi piante</button>
+      ${s.batches.length ? `<button class="btn ghost" data-act="labels-open">🏷️ Etichette QR</button>` : ""}</div>
       <div class="grid">${cards || `<div class="card full empty">Nessuna pianta registrata.<br>Aggiungi il primo gruppo di semi e la serra si regola da sola.</div>`}
+      ${this._harvestCard()}
       <div class="card full"><h2>🧪 Concimazione</h2>
         <div class="muted">Pepper Farm non dosa niente: ti ricorda quando concimare, e tu tocchi «Concimato oggi». Si parte dalla quarta foglia con 1 ml per litro a settimana e si sale piano; se le foglie sono verde molto scuro riduci, se sono giallicce aumenta un poco. Una scossa in più (NPK 20-20-20) al massimo 4–5 volte a stagione. Il terriccio sta bene con pH 6–6,5: l'acqua del rubinetto lo alza col tempo, meglio piovana o distillata (con acqua dura, 2 ml per litro di aceto bianco).</div>
         ${this._fields(FERT_FIELDS)}
@@ -673,7 +955,9 @@ class PepperFarmPanel extends HTMLElement {
   // ----------------------------------------------------------- semina: disegno
   _modalHtml() {
     const draw = { batch: () => this._batchModal(), soak: () => this._soakModal(), tray: () => this._trayModal(),
-      sow: () => this._sowModal(), cell: () => this._cellModal(), settings: () => this._settingsModal() }[this._modal.type];
+      sow: () => this._sowModal(), cell: () => this._cellModal(), settings: () => this._settingsModal(),
+      harvest: () => this._harvestModal(), photos: () => this._photosModal(), label: () => this._labelModal(),
+      group: () => this._groupModal(), seed: () => this._seedModal() }[this._modal.type];
     return draw ? draw() : "";
   }
 
@@ -685,9 +969,415 @@ class PepperFarmPanel extends HTMLElement {
       <h3>Luce, tappetini e sicurezze</h3>${this._fields(GH_FIELDS)}
       <h3>Umidificatore</h3>${this._fields(HUMID_FIELDS)}
       <h3>Riscaldatore dell'aria</h3>${this._fields(HEATER_FIELDS)}
+      <h3>Fotovoltaico</h3>
+      ${this._state.configured.solar ? `<div class="muted">Quando c'è energia che avanza la serra si scalda un po' di più, senza mai superare i limiti di sicurezza.</div>` : `<div class="muted">Per usarlo scegli il sensore del surplus nelle opzioni dell'integrazione (Impostazioni → Dispositivi e servizi → Pepper Farm → Configura). Se hai le batterie, di solito la potenza immessa in rete compare solo quando sono piene.</div>`}
+      ${this._fields(SOLAR_FIELDS)}
       <h3>Notifiche</h3>${this._fields(NOTE_FIELDS)}
       <div class="row"><button class="btn" data-act="save-settings" data-scope="greenhouse">Salva</button><button class="btn ghost" data-act="modal-close">Chiudi</button></div>
     </div></div>`;
+  }
+
+  // ----------------------------------------------------------- fotovoltaico
+  _solarPill() {
+    const sol = (this._state.greenhouse || {}).solar;
+    if (!sol || !sol.configured) return "";
+    if (sol.surplus_w === null || sol.surplus_w === undefined) return `<span class="pill">☀️ Sensore fermo</span>`;
+    return sol.boost ? `<span class="pill on">☀️ Surplus ${fmt(sol.surplus_w, 0)} W: serra più calda</span>` : `<span class="pill">☀️ ${fmt(sol.surplus_w, 0)} W</span>`;
+  }
+
+  _solarLine() {
+    const sol = (this._state.greenhouse || {}).solar;
+    if (!sol || !sol.configured) return `<div class="muted" style="margin-top:8px">Fotovoltaico non collegato: scegli il sensore del surplus nelle opzioni dell'integrazione.</div>`;
+    const set = this._state.settings.greenhouse;
+    const text = sol.surplus_w === null || sol.surplus_w === undefined ? "sensore fermo o non disponibile"
+      : sol.boost ? `surplus di ${fmt(sol.surplus_w, 0)} W: obiettivi alzati un po'`
+        : `surplus di ${fmt(sol.surplus_w, 0)} W (il boost parte sopra ${fmt(set.solar_min_w, 0)} W)${set.solar_boost ? "" : ", boost disattivato"}`;
+    return `<div style="margin-top:6px"><span class="pill ${sol.boost ? "on" : ""}">☀️ Fotovoltaico</span> <span class="muted">${esc(text)}</span></div>`;
+  }
+
+  // ----------------------------------------------------------- grafici
+  _niceTicks(lo, hi, n = 4) {
+    const raw = (hi - lo) / n;
+    const mag = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => x >= raw) || raw;
+    const ticks = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) ticks.push(Math.round(v * 1000) / 1000);
+    return ticks;
+  }
+
+  _chart(v, lines, o = {}) {
+    const W = 320, H = 118, L = 30, R = 6, T = 6, B = 16;
+    const vals = [];
+    for (const l of lines) for (const x of v[l.key] || []) if (x !== null && x !== undefined) vals.push(x);
+    if (!vals.length) return `<div class="muted">Ancora nessun dato: i punti arrivano ogni 5 minuti.</div>`;
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (o.band) { lo = Math.min(lo, o.band[0]); hi = Math.max(hi, o.band[1]); }
+    const span = o.minSpan || 2;
+    if (hi - lo < span) { const mid = (hi + lo) / 2; lo = mid - span / 2; hi = mid + span / 2; }
+    const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    const x = (i) => L + (v.n > 1 ? (i * (W - L - R)) / (v.n - 1) : 0);
+    const y = (val) => T + ((hi - val) * (H - T - B)) / (hi - lo);
+    const digits = o.digits ?? 0;
+    const grid = this._niceTicks(lo, hi).map((t) => `<line x1="${L}" x2="${W - R}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}"/><text x="${L - 3}" y="${(y(t) + 3).toFixed(1)}" text-anchor="end">${fmt(t, digits)}</text>`).join("");
+    const band = o.band ? `<rect x="${L}" width="${W - L - R}" y="${y(Math.min(o.band[1], hi)).toFixed(1)}" height="${Math.max(0, y(Math.max(o.band[0], lo)) - y(Math.min(o.band[1], hi))).toFixed(1)}" fill="rgba(60,200,140,.13)"/>` : "";
+    const paths = lines.map((l) => {
+      const arr = v[l.key] || [];
+      let d = "", dots = "";
+      arr.forEach((val, i) => {
+        if (val === null || val === undefined) return;
+        const gap = i === 0 || arr[i - 1] === null || arr[i - 1] === undefined;
+        d += `${gap ? "M" : "L"}${x(i).toFixed(1)},${y(val).toFixed(1)}`;
+        if (gap && (i === arr.length - 1 || arr[i + 1] === null || arr[i + 1] === undefined)) dots += `<circle cx="${x(i).toFixed(1)}" cy="${y(val).toFixed(1)}" r="1.6" fill="${l.color}"/>`;
+      });
+      return `<path d="${d}" fill="none" stroke="${l.color}" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>${dots}`;
+    }).join("");
+    const label = (i) => {
+      const d = new Date((v.since + i * v.step) * 1000);
+      return v.hours <= 48 ? d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString("it-IT", { weekday: "short", day: "numeric" });
+    };
+    const xs = [[0, "start"], [Math.floor((v.n - 1) / 2), "middle"], [v.n - 1, "end"]]
+      .map(([i, a]) => `<text x="${x(i).toFixed(1)}" y="${H - 3}" text-anchor="${a}">${esc(label(i))}</text>`).join("");
+    const legend = lines.filter((l) => v.range && v.range[l.key]).map((l) => `<span><i style="background:${l.color}"></i>${esc(l.label)} ${fmt(v.range[l.key][0], digits)}–${fmt(v.range[l.key][1], digits)}${o.unit || ""}</span>`).join("");
+    return `<div class="chart"><div class="ttl"><b>${esc(o.title)}</b>${legend}</div>
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.title)}"><g class="grid">${grid}</g>${band}${paths}${xs}</svg></div>`;
+  }
+
+  _strip(v, key, label, color) {
+    const arr = (v.flags || {})[key] || [];
+    const rects = arr.map((f, i) => (f ? `<rect x="${i}" y="0" width="1.02" height="1" fill="${color}" fill-opacity="${Math.max(0.25, f).toFixed(2)}"/>` : "")).join("");
+    const on = arr.filter((f) => f !== null && f !== undefined);
+    const pct = on.length ? Math.round((on.reduce((a, b) => a + b, 0) / on.length) * 100) : null;
+    return `<div class="strip"><span>${esc(label)}${pct !== null ? ` ${pct}%` : ""}</span><svg viewBox="0 0 ${Math.max(1, arr.length)} 1" preserveAspectRatio="none">${rects}</svg></div>`;
+  }
+
+  _trends() {
+    const v = this._series;
+    const seg = `<span class="seg" style="margin-left:auto">${[[24, "24 ore"], [168, "7 giorni"]]
+      .map(([h, l]) => `<button data-act="series-hours" data-hours="${h}" class="${this._seriesHours === h ? "on" : ""}">${l}</button>`).join("")}</span>`;
+    if (!v) return `<div class="card full"><h2>📈 Andamento ${seg}</h2><div class="muted">Carico lo storico…</div></div>`;
+    const c = v.configured || {}, b = v.bands || {};
+    const temp = [];
+    if (c.air) temp.push({ key: "a", label: "Aria", color: "#ff9a5c" });
+    if (c.substrate) temp.push({ key: "s", label: "Substrato", color: "#5ce6c2" });
+    if (c.outdoor) temp.push({ key: "o", label: "Fuori", color: "#8ab4ff" });
+    const parts = [];
+    if (temp.length) parts.push(this._chart(v, temp, { title: "Temperatura", unit: "°", digits: 0, band: b.a, minSpan: 6 }));
+    if (c.rh) parts.push(this._chart(v, [{ key: "h", label: "Umidità", color: "#3bb0ff" }], { title: "Umidità", unit: "%", digits: 0, band: b.h, minSpan: 20 }));
+    if (c.air && c.rh) parts.push(this._chart(v, [{ key: "v", label: "VPD", color: "#c9a0ff" }], { title: "VPD (kPa)", unit: "", digits: 1, band: b.v, minSpan: 0.6 }));
+    if (c.solar) parts.push(this._chart(v, [{ key: "w", label: "Surplus", color: "#ffd54a" }], { title: "Fotovoltaico: surplus (W)", unit: " W", digits: 0, minSpan: 500 }));
+    const strips = [[c.lamp, "lamp", "Lampada", "#ffd54a"], [c.mats, "mats", "Tappetini", "#ff9a5c"], [c.humid, "humid", "Umidificatore", "#3bb0ff"], [c.heater, "heater", "Riscaldatore", "#ff6b6b"]]
+      .filter((x) => x[0]).map((x) => this._strip(v, x[1], x[2], x[3])).join("");
+    return `<div class="card full"><h2>📈 Andamento ${seg}</h2>
+      ${parts.join("") || `<div class="muted">Collega almeno il sensore di temperatura dell'aria nelle opzioni dell'integrazione per vedere i grafici.</div>`}
+      ${strips ? `<h3>Quando erano accesi</h3>${strips}` : ""}
+      <div class="hint" style="margin-top:6px">La fascia verde è l'intervallo giusto per lo stadio attuale. Un punto ogni 5 minuti, si conservano 8 giorni.</div></div>`;
+  }
+
+  // ----------------------------------------------------------- raccolto
+  _harvestCard() {
+    const h = this._state.harvest;
+    if (!h || !h.entries) return `<div class="card full"><h2>🧺 Raccolto e rese</h2><div class="muted">Quando raccogli, tocca «Raccolto» sulla scheda delle piante: qui vedrai quanto rende ogni varietà.</div></div>`;
+    const rows = h.varieties.map((v) => `<tr><td>${esc(v.name)}<br><span class="muted"><i>${esc(v.species_label)}</i></span></td><td>${v.harvests}</td><td>${v.count}</td><td>${v.grams ? fmt(v.grams, 0) : "–"}</td><td>${v.grams_per_plant !== null ? fmt(v.grams_per_plant, 0) : v.count_per_plant !== null ? `${fmt(v.count_per_plant, 1)} pz` : "–"}</td></tr>`).join("");
+    const recent = h.recent.map((r) => `<div class="ms"><span>${dateIt(r.date)} · ${esc(r.name)} · ${r.count ? `${r.count} pz` : ""}${r.count && r.grams ? " · " : ""}${r.grams ? `${fmt(r.grams, 0)} g` : ""}${r.note ? ` · ${esc(r.note)}` : ""}</span>
+      <span><button class="btn ghost" data-act="harvest-edit" data-id="${r.id}">✎</button> <button class="btn ghost" data-act="harvest-delete" data-id="${r.id}">✕</button></span></div>`).join("");
+    return `<div class="card full"><h2>🧺 Raccolto e rese</h2>
+      <div class="kv"><div><b>${h.total_count}</b><span>Peperoncini</span></div><div><b>${h.total_grams ? fmt(h.total_grams, 0) : "–"}</b><span>Grammi</span></div><div><b>${h.entries}</b><span>Raccolti</span></div></div>
+      <div style="overflow:auto"><table><tr><th>Varietà</th><th>Volte</th><th>Pezzi</th><th>g</th><th>g/pianta</th></tr>${rows}</table></div>
+      <h3>Ultimi raccolti</h3>${recent}</div>`;
+  }
+
+  _openHarvest(seed) {
+    const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const h = { date: today, count: "", grams: "", note: "", species: "annuum", ...seed };
+    if (h.batch_id && !this._state.batches.some((b) => b.id === h.batch_id)) h.batch_id = null; // il gruppo non esiste più
+    this._modal = { type: "harvest", harvest: h };
+    this._render();
+  }
+
+  _readHarvest() {
+    if (!this._modal || this._modal.type !== "harvest") return;
+    const h = this._modal.harvest;
+    for (const [key, id] of [["batch_id", "h-batch"], ["name", "h-name"], ["species", "h-species"], ["date", "h-date"], ["count", "h-count"], ["grams", "h-grams"], ["note", "h-note"]]) {
+      const f = this._field(id);
+      if (f) h[key] = f.value;
+    }
+  }
+
+  _harvestModal() {
+    const s = this._state, h = this._modal.harvest;
+    const batches = s.batches.map((b) => `<option value="${b.id}" ${h.batch_id === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("");
+    const species = Object.entries(s.species).map(([k, v]) => `<option value="${k}" ${h.species === k ? "selected" : ""}>${esc(v.label)}</option>`).join("");
+    const free = !h.batch_id;
+    return `<div class="overlay"><div class="modal">
+      <h2>🧺 ${h.id ? "Modifica raccolto" : "Nuovo raccolto"}</h2>
+      <div class="f"><label>Piante</label><select id="h-batch">${batches}<option value="" ${free ? "selected" : ""}>Altra varietà…</option></select></div>
+      ${free ? `<div class="f"><label>Varietà</label><input id="h-name" value="${esc(h.name || "")}" placeholder="Es. Habanero Orange"></div>
+        <div class="f"><label>Specie</label><select id="h-species">${species}</select></div>` : ""}
+      <div class="fields"><div class="f"><label>Peperoncini (pezzi)</label><input id="h-count" type="number" min="0" max="5000" inputmode="numeric" value="${esc(h.count)}"></div>
+        <div class="f"><label>Peso totale (g)</label><input id="h-grams" type="number" min="0" max="50000" step="1" inputmode="decimal" value="${esc(h.grams)}"></div></div>
+      <div class="f"><label>Data</label><input id="h-date" type="date" value="${esc(h.date)}"></div>
+      <div class="f"><label>Note</label><input id="h-note" value="${esc(h.note || "")}" placeholder="Es. maturi, rossi"></div>
+      <div class="hint">Basta uno dei due: pezzi o peso. Con il peso vedi i grammi per pianta.</div>
+      <div class="row"><button class="btn" data-act="harvest-save">Salva</button><button class="btn ghost" data-act="modal-close">Annulla</button>
+        ${h.id ? `<button class="btn danger" data-act="harvest-delete" data-id="${h.id}" style="margin-left:auto">Elimina</button>` : ""}</div>
+    </div></div>`;
+  }
+
+  async _saveHarvest() {
+    this._readHarvest();
+    const h = this._modal.harvest;
+    const harvest = { id: h.id, batch_id: h.batch_id || null, name: h.name || "", species: h.species, date: h.date, note: h.note || "",
+      count: parseInt(h.count, 10) || 0, grams: parseFloat(h.grams) || 0 };
+    const result = await this._call("harvest_save", { harvest }, "Raccolto salvato");
+    if (result) { this._modal = null; this._render(); }
+  }
+
+  // ----------------------------------------------------------- foto
+  _readPhotoForm() {
+    const m = this._modal;
+    if (!m || m.type !== "photos") return;
+    const note = this._field("ph-note"), an = this._field("ph-analyze");
+    if (note) m.note = note.value;
+    if (an) m.analyze = an.checked;
+  }
+
+  async _openPhotos(batchId) {
+    this._modal = { type: "photos", batch_id: batchId, photos: null, open: null, note: "", analyze: !!this._state.configured.gemini };
+    this._render();
+    try {
+      const r = await this._ws("photo_list", { batch_id: batchId });
+      if (!this._modal || this._modal.type !== "photos") return;
+      this._modal.photos = r.photos;
+      this._render();
+      await this._loadThumbs(r.photos.map((p) => p.id));
+    } catch (err) {
+      this._showToast(err.message || "Non riesco a leggere le foto", true);
+    }
+  }
+
+  async _loadThumbs(ids) {
+    const need = ids.filter((i) => !this._thumbs[i]);
+    try {
+      for (let k = 0; k < need.length; k += 30) {
+        const r = await this._ws("photo_images", { ids: need.slice(k, k + 30), thumb: true });
+        for (const [id, b64] of Object.entries(r.images)) this._thumbs[id] = `data:image/jpeg;base64,${b64}`;
+      }
+    } catch (err) { /* le miniature mancanti restano vuote */ }
+    if (this._modal && this._modal.type === "photos" && !this._modal.open) { this._readPhotoForm(); this._render(); }
+  }
+
+  async _loadFull(id) {
+    this._full = this._full || {};
+    if (this._full[id]) return;
+    try {
+      const r = await this._ws("photo_images", { ids: [id], thumb: false });
+      if (r.images[id]) this._full[id] = `data:image/jpeg;base64,${r.images[id]}`;
+    } catch (err) { /* resta la miniatura */ }
+    if (this._modal && this._modal.type === "photos" && this._modal.open === id) this._render();
+  }
+
+  _photosModal() {
+    const m = this._modal, s = this._state;
+    const batch = s.batches.find((b) => b.id === m.batch_id);
+    const title = `📷 ${esc(batch ? batch.name : "Foto")}`;
+    if (m.open) {
+      const p = (m.photos || []).find((x) => x.id === m.open);
+      if (!p) return `<div class="overlay"><div class="modal"><h2>${title}</h2><div class="muted">Foto non trovata</div><div class="row"><button class="btn ghost" data-act="photo-back">‹ Galleria</button></div></div></div>`;
+      const src = (this._full || {})[p.id] || this._thumbs[p.id] || "";
+      return `<div class="overlay"><div class="modal">
+        <h2>${title}</h2><div class="muted">${dayTimeIt(p.t)}${p.note ? ` · ${esc(p.note)}` : ""}</div>
+        ${src ? `<img class="fullimg" src="${src}" alt="Foto delle piante">` : `<div class="empty">Carico la foto…</div>`}
+        ${p.analysis ? `<h3>✨ Analisi di Gemini</h3><div class="msg model" style="max-width:100%">${rich(p.analysis)}</div><div class="hint">Un consiglio, non una diagnosi: guarda sempre anche le piante dal vivo.</div>` : ""}
+        <div class="row"><button class="btn ghost" data-act="photo-back">‹ Galleria</button>
+          ${s.configured.gemini ? `<button class="btn" data-act="photo-analyze" data-id="${p.id}" ${this._busy ? "disabled" : ""}>✨ ${p.analysis ? "Analizza di nuovo" : "Analizza con Gemini"}</button>` : ""}
+          <button class="btn danger" data-act="photo-delete" data-id="${p.id}" style="margin-left:auto">Elimina</button></div>
+      </div></div>`;
+    }
+    const thumbs = (m.photos || []).map((p) => `<button class="thumb" data-act="photo-view" data-id="${p.id}" title="${esc(dayTimeIt(p.t))}">
+      ${this._thumbs[p.id] ? `<img src="${this._thumbs[p.id]}" alt="">` : ""}<span>${dateIt(p.t)}${p.note ? ` · ${esc(p.note)}` : ""}</span>${p.analysis ? `<b>✨</b>` : ""}</button>`).join("");
+    return `<div class="overlay"><div class="modal">
+      <h2>${title}</h2>
+      <div class="muted">Un diario fotografico: scatta ogni tanto la stessa pianta e vedi come cresce.</div>
+      <div class="f"><label>Nota (facoltativa)</label><input id="ph-note" value="${esc(m.note || "")}" placeholder="Es. prime foglie vere"></div>
+      ${s.configured.gemini ? `<label class="chk"><input id="ph-analyze" type="checkbox" ${m.analyze ? "checked" : ""}> Analizza la foto con Gemini</label>` : `<div class="hint">Per l'analisi con Gemini aggiungi la chiave API nelle opzioni dell'integrazione.</div>`}
+      <input id="photo-add-input" type="file" accept="image/*" hidden>
+      <div class="row"><button class="btn" data-act="photo-pick" ${this._busy ? "disabled" : ""}>📷 Nuova foto</button><button class="btn ghost" data-act="modal-close">Chiudi</button></div>
+      ${m.photos === null ? `<div class="empty">Carico le foto…</div>` : thumbs ? `<div class="thumbs">${thumbs}</div>` : `<div class="empty">Ancora nessuna foto</div>`}
+    </div></div>`;
+  }
+
+  async _addPhoto(file) {
+    const m = this._modal;
+    if (!m || m.type !== "photos") return;
+    this._readPhotoForm();
+    this._busy = true;
+    this._showToast(m.analyze ? "Salvo e analizzo la foto…" : "Salvo la foto…");
+    try {
+      const image = await photoToJpegBase64(file, 1280, 0.82);
+      const thumb = await photoToJpegBase64(file, 256, 0.7);
+      const r = await this._ws("photo_add", { batch_id: m.batch_id, image, thumb, note: m.note || "", analyze: !!m.analyze });
+      m.photos = r.photos; m.note = "";
+      this._busy = false;
+      if (r.analysis_error) this._showToast(`Foto salvata, ma l'analisi non è riuscita: ${r.analysis_error}`, true);
+      else this._showToast(m.analyze ? "Foto salvata e analizzata" : "Foto salvata");
+      this._load(true);
+      await this._loadThumbs(r.photos.map((p) => p.id));
+    } catch (err) {
+      this._busy = false;
+      this._showToast(err.message || "Non riesco a salvare la foto", true);
+    }
+  }
+
+  async _analyzePhoto(id) {
+    const m = this._modal;
+    this._busy = true;
+    this._showToast("Gemini sta guardando la foto…");
+    try {
+      const r = await this._ws("photo_analyze", { photo_id: id });
+      m.photos = r.photos;
+      this._showToast("Analisi pronta");
+    } catch (err) {
+      this._showToast(err.message || "Gemini non risponde", true);
+    }
+    this._busy = false;
+    this._render();
+  }
+
+  async _deletePhoto(id) {
+    if (!window.confirm("Eliminare questa foto?")) return;
+    const m = this._modal;
+    try {
+      const r = await this._ws("photo_delete", { photo_id: id, batch_id: m.batch_id });
+      m.photos = r.photos; m.open = null; this._state = r.state;
+      delete this._thumbs[id];
+      if (this._full) delete this._full[id];
+      this._showToast("Foto eliminata");
+    } catch (err) {
+      this._showToast(err.message || "Errore", true);
+    }
+  }
+
+  // ----------------------------------------------------------- etichette QR
+  _qrBase() {
+    let saved = "";
+    try { saved = window.localStorage.getItem("pepper_farm_qr_base") || ""; } catch (_) { saved = ""; }
+    return (saved || window.location.origin || "").replace(/\/+$/, "");
+  }
+  _labelUrl(id) { return `${this._qrBase()}/pepper-farm?g=${id}`; }
+
+  _labelModal() {
+    const s = this._state;
+    const items = this._modal.ids.map((id) => s.batches.find((b) => b.id === id)).filter(Boolean);
+    const labels = items.map((b) => {
+      let svg;
+      try { svg = qrSvg(this._labelUrl(b.id), 220); } catch (err) { svg = `<div class="muted">${esc(err.message)}</div>`; }
+      return `<div style="text-align:center;margin:10px 0"><div class="qrbox">${svg}</div><b>${esc(b.name)}</b>
+        <div class="muted"><i>${esc(b.species_label)}</i> · semina ${dateIt(b.sown_on)}</div>
+        <button class="btn ghost" data-act="label-download" data-id="${b.id}" style="margin-top:6px">⬇️ Scarica SVG</button></div>`;
+    }).join("");
+    return `<div class="overlay"><div class="modal">
+      <h2>🏷️ ${items.length > 1 ? "Etichette QR" : "Etichetta QR"}</h2>
+      <div class="muted">Stampa e attacca l'etichetta al vaso (meglio plastificata): inquadrandola col telefono si apre questo gruppo di piante, pronto per «Concimato», raccolto e foto.</div>
+      <div class="f"><label>Indirizzo di Home Assistant per il QR</label><input id="q-base" value="${esc(this._qrBase())}" placeholder="http://homeassistant.local:8123"></div>
+      <div class="hint">Usa l'indirizzo con cui apri Home Assistant dal telefono. Dopo averlo cambiato esci dal campo per aggiornare i codici.</div>
+      ${labels || `<div class="empty">Nessun gruppo</div>`}
+      <div class="row"><button class="btn" data-act="label-print">🖨️ Stampa</button><button class="btn ghost" data-act="modal-close">Chiudi</button></div>
+    </div></div>`;
+  }
+
+  _printLabels(ids) {
+    const items = ids.map((id) => this._state.batches.find((b) => b.id === id)).filter(Boolean).map((b) => {
+      let svg = "";
+      try { svg = qrSvg(this._labelUrl(b.id), 180); } catch (_) { return ""; }
+      return `<div class="lab">${svg}<b>${esc(b.name)}</b><span>${esc(b.species_label)} · semina ${esc(dateIt(b.sown_on))}</span></div>`;
+    }).join("");
+    const w = window.open("", "_blank");
+    if (!w) { this._showToast("Il browser ha bloccato la finestra di stampa: consentila oppure scarica le etichette", true); return; }
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Etichette Pepper Farm</title><style>
+      @page { margin:10mm } body { font-family:sans-serif; margin:0 }
+      .sheet { display:grid; grid-template-columns:repeat(3,1fr); gap:6mm }
+      .lab { border:1px dashed #999; border-radius:3mm; padding:3mm; text-align:center; break-inside:avoid }
+      .lab svg { width:38mm; height:38mm } .lab b { display:block; font-size:11pt } .lab span { font-size:8pt; color:#444 }
+      </style></head><body><div class="sheet">${items}</div><script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`);
+    w.document.close();
+  }
+
+  _downloadQr(id) {
+    const b = this._state.batches.find((x) => x.id === id);
+    if (!b) return;
+    const blob = new Blob([qrSvg(this._labelUrl(id), 600)], { type: "image/svg+xml" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `etichetta-${String(b.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "piante"}.svg`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+
+  // Si apre scansionando l'etichetta: azioni rapide per un solo gruppo.
+  _groupModal() {
+    const s = this._state, b = s.batches.find((x) => x.id === this._modal.id);
+    if (!b) return "";
+    const f = b.fert || {};
+    const idx = STAGE_ORDER.indexOf(b.stage), next = STAGE_ORDER[idx + 1];
+    return `<div class="overlay"><div class="modal">
+      <h2>🌶️ ${esc(b.name)} <span class="pill">${b.qty}×</span></h2>
+      <div class="muted"><i>${esc(b.species_label)}</i> · semina ${dateIt(b.sown_on)} · ${b.age_days ?? "–"} giorni</div>
+      <div style="margin:8px 0"><span class="pill on">${esc(s.stage_labels[b.stage])}</span> <span class="muted">da ${b.stage_days ?? 0} giorni</span></div>
+      ${f.applies ? `<div class="ms ${f.due ? "due" : ""}"><span>${f.due ? "Da concimare" : "Prossima concimazione"}</span><span>${dateIt(f.next)}</span></div>` : ""}
+      <div class="row">${f.applies ? `<button class="btn" data-act="batch-fed" data-id="${b.id}">Concimato oggi</button>` : ""}
+        <button class="btn" data-act="group-harvest" data-id="${b.id}">🧺 Raccolto</button>
+        <button class="btn" data-act="group-photos" data-id="${b.id}">📷 Foto${(s.photo_counts || {})[b.id] ? ` (${s.photo_counts[b.id]})` : ""}</button>
+        ${next ? `<button class="btn ghost" data-act="batch-next" data-id="${b.id}">Avanza: ${esc(s.stage_labels[next])}</button>` : ""}</div>
+      <div class="row"><button class="btn ghost" data-act="group-go">Vai alle piante</button><button class="btn ghost" data-act="modal-close" style="margin-left:auto">Chiudi</button></div>
+    </div></div>`;
+  }
+
+  // ----------------------------------------------------------- archivio semi
+  _seedPicker(id, selected) {
+    const packs = (this._state.seeds || []).filter((p) => !p.empty);
+    if (!packs.length) return "";
+    return `<div class="f"><label>Dalla bustina (facoltativo)</label><select id="${id}"><option value="">Nessuna</option>${packs.map((p) => `<option value="${p.id}" ${selected === p.id ? "selected" : ""}>${esc(p.name)} · ${p.year} · ${p.qty} semi</option>`).join("")}</select>
+      <span class="hint">I semi usati vengono tolti dalla bustina.</span></div>`;
+  }
+
+  _seedsCard() {
+    const packs = this._state.seeds || [];
+    const rows = packs.map((p) => {
+      const cls = p.status === "fresh" ? "on" : p.status === "ok" ? "warn" : "bad";
+      return `<div class="seedrow"><div><b>${esc(p.name)}</b> <span class="pill">${p.qty} semi</span> ${p.low && !p.empty ? `<span class="pill warn">ne restano pochi</span>` : ""}${p.empty ? `<span class="pill bad">finiti</span>` : ""}</div>
+        <div class="muted"><i>${esc(p.species_label)}</i> · del ${p.year}${p.source ? ` · ${esc(p.source)}` : ""}${p.note ? ` · ${esc(p.note)}` : ""}</div>
+        <div><span class="pill ${cls}">${esc(p.status_text)}</span></div>
+        <div class="row" style="margin-top:6px"><button class="btn ghost" data-act="seed-use" data-id="${p.id}" ${p.empty ? "disabled" : ""}>Usa semi</button>
+          <button class="btn ghost" data-act="seed-edit" data-id="${p.id}">Modifica</button></div></div>`;
+    }).join("");
+    return `<div class="card full"><h2>🌰 Archivio semi</h2>
+      <div class="muted">Le bustine che hai, con l'anno: i semi vecchi germinano meno e ti avviso di seminarne qualcuno in più.</div>
+      ${rows || `<div class="empty">Nessuna bustina registrata</div>`}
+      <div class="row"><button class="btn" data-act="seed-new">+ Bustina</button></div></div>`;
+  }
+
+  _seedModal() {
+    const s = this._state, k = this._modal.seed;
+    const species = Object.entries(s.species).map(([key, v]) => `<option value="${key}" ${k.species === key ? "selected" : ""}>${esc(v.label)}</option>`).join("");
+    return `<div class="overlay"><div class="modal">
+      <h2>${k.id ? "Modifica bustina" : "Nuova bustina di semi"}</h2>
+      <div class="f"><label>Varietà</label><input id="sd-name" value="${esc(k.name || "")}" placeholder="Es. Carolina Reaper"></div>
+      <div class="f"><label>Specie</label><select id="sd-species">${species}</select></div>
+      <div class="fields"><div class="f"><label>Anno dei semi</label><input id="sd-year" type="number" min="1990" max="${new Date().getFullYear()}" value="${esc(k.year ?? "")}"></div>
+        <div class="f"><label>Quanti semi</label><input id="sd-qty" type="number" min="0" max="100000" inputmode="numeric" value="${esc(k.qty ?? 0)}"></div></div>
+      <div class="f"><label>Provenienza</label><input id="sd-source" value="${esc(k.source || "")}" placeholder="Es. Semi Strani"></div>
+      <div class="f"><label>Note</label><input id="sd-note" value="${esc(k.note || "")}"></div>
+      <div class="row"><button class="btn" data-act="seed-save">Salva</button><button class="btn ghost" data-act="modal-close">Annulla</button>
+        ${k.id ? `<button class="btn danger" data-act="seed-delete" data-id="${k.id}" style="margin-left:auto">Elimina</button>` : ""}</div>
+    </div></div>`;
+  }
+
+  async _saveSeed() {
+    const g = (id) => this._field(id).value;
+    const seed = { id: this._modal.seed.id, name: g("sd-name"), species: g("sd-species"), year: parseInt(g("sd-year"), 10) || new Date().getFullYear(),
+      qty: parseInt(g("sd-qty"), 10) || 0, source: g("sd-source"), note: g("sd-note") };
+    const result = await this._call("seed_save", { seed }, "Bustina salvata");
+    if (result) { this._modal = null; this._render(); }
   }
 
   _hue(name) { let h = 0; for (const ch of String(name || "").toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; }
@@ -825,6 +1515,7 @@ class PepperFarmPanel extends HTMLElement {
         ${active.map((k) => this._soakCard(k)).join("") || `<div class="empty">Nessun ammollo in corso</div>`}
         ${done.length ? `<h3>Già seminati</h3>${done.map((k) => `<div class="ms"><span>${esc(k.name)} · ${k.seeds} semi${k.sown_on ? ` · seminato ${dateIt(k.sown_on)}` : ""}</span><span><button class="btn ghost" data-act="soak-delete" data-id="${k.id}">✕</button></span></div>`).join("")}` : ""}
       </div>
+      ${this._seedsCard()}
       ${this._tentMap()}
       ${trays || `<div class="card full empty">Nessuna vaschetta.<br>Crea una vaschetta con le file di bicchierini come le vedi dall'alto sul tappetino: ogni fila può avere un numero diverso. Poi segni dove hai seminato ogni varietà.</div>`}
       </div>`;
@@ -836,6 +1527,7 @@ class PepperFarmPanel extends HTMLElement {
     return `<div class="overlay"><div class="modal">
       <h2>${k.id ? "Modifica ammollo" : "Nuovo ammollo in camomilla"}</h2>
       <div class="muted">Infuso freddo, 2 bustine per tazza. Dopo ${h[0]} ore i semi sono pronti, meglio seminarli entro ${h[1]}.</div>
+      ${k.id ? "" : this._seedPicker("s-seed", k.seed_id)}
       <div class="f"><label>Varietà</label><input id="s-name" value="${esc(k.name || "")}" placeholder="Es. Habanero Orange"></div>
       <div class="f"><label>Specie</label><select id="s-species">${species}</select></div>
       <div class="fields"><div class="f"><label>Semi</label><input id="s-seeds" type="number" min="1" max="500" value="${esc(k.seeds ?? 1)}"></div>
@@ -876,6 +1568,7 @@ class PepperFarmPanel extends HTMLElement {
     return `<div class="overlay"><div class="modal">
       <h2>Semina</h2>
       <div class="f"><label>Ammollo</label><select id="sw-soak">${soaks}</select></div>
+      ${w.soak_id ? "" : this._seedPicker("sw-seed", w.seed_id)}
       <div class="f"><label>Varietà</label><input id="sw-name" value="${esc(w.name || "")}" placeholder="Es. Habanero Orange"></div>
       <div class="fields"><div class="f"><label>Specie</label><select id="sw-species">${species}</select></div>
         <div class="f"><label>Data di semina</label><input id="sw-date" type="date" value="${esc(w.sown_on)}"></div></div>
@@ -934,6 +1627,7 @@ class PepperFarmPanel extends HTMLElement {
         <div>${this._pill("Tappetini", gh.mats_on, s.configured.mats)} <span class="muted">${esc(MATS_REASON[gh.mats_reason] || "")}</span></div>
         ${s.configured.humidifier ? `<div>${this._pill("Umidificatore", gh.humidifier_on, true)} <span class="muted">${esc(HUMID_REASON[gh.humid_reason] || "")}</span></div>` : ""}
         ${s.configured.heater ? `<div>${this._pill("Riscaldatore", gh.heater_on, true)} <span class="muted">${esc(HEATER_REASON[gh.heater_reason] || "")}</span></div>` : ""}
+        ${this._solarLine()}
         <div class="row"><label class="chk" style="margin:0"><input type="checkbox" data-act="toggle" data-sec="greenhouse" data-key="auto" ${s.settings.greenhouse.auto ? "checked" : ""}> Automazione serra attiva</label></div>
         ${s.configured.humidifier ? `<label class="chk"><input type="checkbox" data-act="toggle" data-sec="greenhouse" data-key="humidifier_auto" ${s.settings.greenhouse.humidifier_auto ? "checked" : ""}> Automazione umidificatore attiva</label>` : `<div class="muted" style="margin-top:8px">Umidificatore non collegato: aggiungilo nelle opzioni dell'integrazione.</div>`}
         ${s.configured.heater ? `<label class="chk"><input type="checkbox" data-act="toggle" data-sec="greenhouse" data-key="heater_auto" ${s.settings.greenhouse.heater_auto ? "checked" : ""}> Automazione riscaldatore attiva</label>` : `<div class="muted" style="margin-top:8px">Riscaldatore dell'aria non collegato: aggiungilo nelle opzioni dell'integrazione.</div>`}
@@ -943,6 +1637,7 @@ class PepperFarmPanel extends HTMLElement {
           <div class="muted">Stadio più giovane: <b>${esc(s.stage_labels[d.stage])}</b>${d.light_hours > 0 ? ` · lampada a ${esc(d.lamp_cm)} cm dalle piante` : " · ancora al buio"}.${d.light_hours > 0 ? "<br>La manopola della lampada è manuale: regolala a mano quando cambia lo stadio." : ""}${d.humidify === false ? "<br>In germinazione l'umidità alta serve sotto la pellicola, non nella tenda: l'umidificatore resta fermo." : ""}</div>`
           : `<div class="muted">Nessuna pianta in serra: lampada e tappetini restano spenti.</div>`}
       </div>
+      ${this._trends()}
       <div class="card full"><h2>📋 Profili per stadio</h2><div style="overflow:auto"><table><tr><th>Stadio</th><th>Substrato</th><th>Aria</th><th>Umidità</th><th>VPD kPa</th><th>Luce</th></tr>${rows}</table></div></div>
       <div class="card full link" data-act="gh-settings" role="button" tabindex="0"><h2>⚙️ Impostazioni serra <span class="muted" style="float:right">›</span></h2>
         <div class="muted">Luce e tappetini, sicurezze, umidificatore, riscaldatore, notifiche</div></div>

@@ -15,13 +15,15 @@
           "soil_indoor": "Substrate moisture",
           "humidifier": "Humidifier (plug or switch)",
           "heater": "Air heater (plug or switch)",
-          "heater_power": "Heater power use"
+          "heater_power": "Heater power use",
+          "solar_surplus": "Solar surplus (W)"
         },
         "data_description": {
           "substrate_temp": "Recommended: a probe in the substrate makes the thermostat far more accurate.",
           "lamp_power": "Used to warn you if the lamp is on but draws no power.",
           "heater": "A ceramic fan heater with a mechanical thermostat knob works best: its own thermostat stays as a backstop.",
-          "heater_power": "Optional: warns if it is on but draws nothing, or off but still draws power (stuck relay)."
+          "heater_power": "Optional: warns if it is on but draws nothing, or off but still draws power (stuck relay).",
+          "solar_surplus": "Power exported to the grid or left over (W). With a surplus the greenhouse heats a little more. If the sensor reads negative while exporting, tick the option in the greenhouse settings."
         }
       },
       "garden": {
@@ -71,13 +73,15 @@
           "soil_indoor": "Substrate moisture",
           "humidifier": "Humidifier (plug or switch)",
           "heater": "Air heater (plug or switch)",
-          "heater_power": "Heater power use"
+          "heater_power": "Heater power use",
+          "solar_surplus": "Solar surplus (W)"
         },
         "data_description": {
           "substrate_temp": "Recommended: a probe in the substrate makes the thermostat far more accurate.",
           "lamp_power": "Used to warn you if the lamp is on but draws no power.",
           "heater": "A ceramic fan heater with a mechanical thermostat knob works best: its own thermostat stays as a backstop.",
-          "heater_power": "Optional: warns if it is on but draws nothing, or off but still draws power (stuck relay)."
+          "heater_power": "Optional: warns if it is on but draws nothing, or off but still draws power (stuck relay).",
+          "solar_surplus": "Power exported to the grid or left over (W). With a surplus the greenhouse heats a little more. If the sensor reads negative while exporting, tick the option in the greenhouse settings."
         }
       },
       "garden": {
